@@ -1,0 +1,295 @@
+import { $, btn, el, icon, show, closePanel, toast } from "./ui.js";
+import { providers, personas } from "./assistant.js";
+import { plugins } from "./plugins.js";
+import { exportChat } from "./messages.js";
+import { normalize } from "./search.js";
+
+function field(label, key, value = "", options = {}) {
+  const { rows, placeholder = "", max = 120, focus = false, required = true } = options;
+  const input = el(rows ? "textarea" : "input");
+  if (rows) input.rows = rows;
+  Object.assign(input, { name: key, value, maxLength: max, required, placeholder, autofocus: focus });
+  return el("label", "", label, input);
+}
+
+function form(fields, label, submit) {
+  const save = el("button", "primary", label);
+  const node = el("form", "", ...fields, save);
+  node.onsubmit = (event) => {
+    event.preventDefault();
+    const data = Object.fromEntries(new FormData(node));
+    for (const [key, value] of Object.entries(data)) {
+      data[key] = value.trim();
+      if (!data[key] && node.elements.namedItem(key).required) return toast("Заполни обязательные поля.");
+    }
+    submit(data);
+  };
+  return node;
+}
+
+function toggle(label, checked, change) {
+  const box = el("input");
+  box.type = "checkbox";
+  box.checked = checked;
+  box.onchange = () => change(box.checked);
+  return el("label", "toggle", box, label);
+}
+
+function menuEntry(title, subtitle, glyph, click, selected = false) {
+  const details = el("div", "wide", title);
+  if (subtitle) details.append(el("small", "", subtitle));
+  const entry = btn("", glyph, click, selected ? "selected" : "");
+  entry.append(details);
+  if (selected) entry.append(icon("Check"));
+  return entry;
+}
+
+function confirmRemoval(title, description, back, action) {
+  show(title, [el("p", "", description), btn("Удалить", "Trash2", action, "danger outline")], back);
+}
+
+function upsert(list, value, previous) {
+  if (previous?.id) Object.assign(previous, value);
+  else list.unshift({ ...value, id: crypto.randomUUID() });
+}
+
+const hint = (text) => el("p", "hint", text);
+const listOf = (...items) => el("div", "list", ...items);
+
+export function createPanels({ state, store, change, pickChat, upload, remember, isBusy }) {
+  const { settings } = state;
+
+  function remove(collection, item, back, name) {
+    confirmRemoval("Удалить запись?", name, back, () => {
+      collection.splice(collection.indexOf(item), 1);
+      if (item.id === settings.persona) settings.persona = "friendly";
+      change();
+      back();
+    });
+  }
+
+  function tools(collection, item, back, edit, name) {
+    const row = el("div", "row");
+    if (edit) row.append(btn("Изменить", "Pencil", edit, "icon"));
+    row.append(btn("Удалить", "Trash2", () => remove(collection, item, back, name), "icon danger"));
+    return row;
+  }
+
+  function models() {
+    const rows = listOf();
+    const requirements = { openai: "OPENAI_API_KEY", gemini: "GEMINI_API_KEY", ollama: "OLLAMA_MODEL" };
+    for (const [key, name] of Object.entries(providers)) {
+      const active = key === "local" || store.models[key];
+      const detail = key === "local" ? "FAQ, память и документы без ИИ" :
+        store.models[key] || "На сервере нужен " + requirements[key];
+      const button = menuEntry(name, detail, key === "local" ? "Database" : "Cpu", () => {
+        settings.provider = key;
+        change();
+        closePanel();
+      }, key === settings.provider);
+      button.disabled = !active;
+      rows.append(button);
+    }
+    show("Модель", [
+      rows,
+      hint("Выбранная модель получает новые сообщения, последние реплики этого чата в том же режиме и инструкции персонажа. Для облачных моделей возможна оплата по тарифу провайдера."),
+      sharing(),
+    ]);
+  }
+
+  function sharing() {
+    return toggle("Передавать модели профиль, заметки и найденные фрагменты базы знаний", settings.share, (v) => {
+      settings.share = v;
+      change();
+    });
+  }
+
+  function factEditor(item = {}, after, back = library, skip) {
+    show(item.id ? "Изменить ответ" : "Научить Мило", [
+      form([
+        field("Вопрос", "question", item.question, { max: 6000, focus: !item.question, placeholder: "Кто создал тебя?" }),
+        field("Ответ", "answer", item.answer, { rows: 4, max: 6000, focus: !!item.question, placeholder: "Меня создал Mil1n." }),
+        field("Другие формулировки через запятую", "aliases", item.keywords?.join(", "), { max: 600, required: false }),
+        hint("После сохранения я смогу найти этот ответ в любом локальном чате. Исправить его можно в базе знаний."),
+      ], item.id ? "Сохранить" : "Подтвердить и запомнить", ({ question, answer, aliases }) => {
+        const previous = state.facts.find((f) => normalize(f.question) === normalize(question));
+        if (previous && previous !== item) {
+          return toast("Такой вопрос уже есть. Измени его в базе знаний.");
+        }
+        upsert(state.facts, { question, answer, keywords: aliases.split(",").map((s) => s.trim()).filter(Boolean) }, item);
+        change();
+        if (after) {
+          closePanel();
+          after(question, answer);
+        } else back();
+        toast("Ответ сохранён");
+      }),
+      ...(skip ? [btn("Отправить как сообщение", "MessageSquare", () => { closePanel(); skip(); })] : []),
+    ], after ? null : back);
+  }
+
+  function library() {
+    const facts = listOf();
+    for (const item of state.facts) {
+      facts.append(el("div", "item", el("div", "", item.question, el("small", "truncate", item.answer)),
+        tools(state.facts, item, library, () => factEditor(item), item.question)));
+    }
+    const files = listOf();
+    for (const item of state.documents) {
+      files.append(el("div", "item", el("div", "", item.title, el("small", "", `Фрагментов — ${item.parts.length}`)),
+        tools(state.documents, item, library, null, item.title)));
+    }
+    show("База знаний", [
+      el("div", "row", btn("Научить", "Plus", () => factEditor(), "primary"), btn("Добавить файлы", "Upload", upload, "outline")),
+      hint("Прикрепляй PDF с текстом, TXT или MD до 12 МБ. Я буду искать по всем добавленным файлам во всех чатах."),
+      el("h3", "", `Мои ответы · ${state.facts.length}`),
+      state.facts.length ? facts : el("small", "", "Здесь появятся ответы, которым ты меня научишь."),
+      el("h3", "", `Файлы · ${state.documents.length}`),
+      state.documents.length ? files : el("small", "", "Пока нет документов."),
+    ]);
+  }
+
+  function noteEditor(item = {}, question) {
+    show("Запомнить факт", [
+      form([
+        field("Заметка о тебе", "text", item.text, { rows: 3, max: 6000, focus: true, placeholder: "Я учу испанский" }),
+        hint("Факт останется в памяти и после удаления чата. Ты сможешь исправить или удалить его здесь."),
+      ], "Запомнить", ({ text }) => {
+        upsert(state.notes, { text }, item);
+        change();
+        if (question) {
+          closePanel();
+          remember(question, "Запомнил! Факт можно изменить в разделе «Память».");
+        } else memory();
+      }),
+    ], question ? null : memory);
+  }
+
+  function memory() {
+    show("Память", [
+      form([
+        field("Как тебя зовут?", "name", settings.name, { required: false, max: 36 }),
+        field("Интересы", "interests", settings.interests, { required: false, max: 250, placeholder: "Кино, Python, путешествия" }),
+        field("Предпочтения", "preferences", settings.preferences, { required: false, rows: 2, max: 400, placeholder: "Люблю примеры и короткие списки" }),
+      ], "Сохранить профиль", (values) => {
+        Object.assign(settings, values);
+        change();
+        closePanel();
+        toast("Профиль сохранён");
+      }),
+      el("div", "row", el("h3", "", "Заметки"), btn("Добавить", "Plus", () => noteEditor(), "push outline")),
+      ...state.notes.map((item) => el("div", "item", el("p", "", item.text),
+        tools(state.notes, item, memory, () => noteEditor(item), item.text))),
+      hint("Попробуй написать «Запомни, что я учу испанский», а затем спросить в другом чате «Что ты обо мне помнишь?»"),
+    ]);
+  }
+
+  function personaEditor(item = {}) {
+    show("Свой персонаж", [
+      form([
+        field("Имя персонажа", "name", item.name, { max: 36, focus: true, placeholder: "Наставник" }),
+        field("Стиль для модели", "instruction", item.instruction, { rows: 4, max: 550, placeholder: "Объясняй через примеры и задавай по одному вопросу." }),
+        field("Начало локальных ответов", "intro", item.intro, { placeholder: "Давай разберёмся вместе.", required: false }),
+      ], "Сохранить и выбрать", (values) => {
+        upsert(state.personas, values, item);
+        settings.persona = item.id || state.personas[0].id;
+        change();
+        closePanel();
+      }),
+    ], characters);
+  }
+
+  function characters() {
+    const list = listOf();
+    for (const p of [...personas, ...state.personas]) {
+      const row = el("div", "item", menuEntry(p.name, p.instruction, "Smile", () => {
+        settings.persona = p.id;
+        change();
+        closePanel();
+      }, p.id === settings.persona));
+      if (state.personas.includes(p)) row.append(tools(state.personas, p, characters, () => personaEditor(p), p.name));
+      list.append(row);
+    }
+    show("Персонажи", [
+      list, btn("Создать персонажа", "Plus", () => personaEditor(), "primary"),
+      toggle("Режим дискуссии", settings.debate, (v) => { settings.debate = v; change(); }),
+      hint("В локальном режиме персонаж меняет вступление или длину ответа. Подключённая модель также получает описание стиля."),
+    ]);
+  }
+
+  function preferences() {
+    const messages = state.chats.flatMap((chat) => chat.messages);
+    const count = (rating) => messages.filter((m) => m.rating === rating).length;
+    const accent = el("select");
+    for (const [value, name] of Object.entries({ orange: "Мандарин", violet: "Сирень", ocean: "Океан", mint: "Мята" })) {
+      accent.add(new Option(name, value));
+    }
+    accent.value = settings.accent;
+    accent.onchange = () => { settings.accent = accent.value; change(); };
+    show("Настройки", [
+      btn("Профиль и память", "UserRound", memory, "outline"),
+      el("label", "", "Цвет интерфейса", accent),
+      toggle("Тёмная тема", settings.theme === "dark", (value) => { settings.theme = value ? "dark" : "light"; change(); }),
+      toggle("Озвучивать новые ответы", settings.speak, (value) => { settings.speak = value; change(); }),
+      sharing(),
+      el("h3", "row", icon("Puzzle"), "Плагины"),
+      ...plugins.map((plugin) => toggle(`${plugin.example} · ${plugin.title}`, !settings.disabled.includes(plugin.command), (value) => {
+        settings.disabled = settings.disabled.filter((key) => key !== plugin.command);
+        if (!value) settings.disabled.push(plugin.command);
+        change();
+      })),
+      el("h3", "", "Оценки в сохранённых чатах"),
+      el("div", "row", icon("ThumbsUp"), `${count("up")}`, icon("ThumbsDown"), `${count("down")}`),
+      hint(store.mode === "SQLite" ? "Данные сохраняются на сервере в SQLite. Доступ привязан к cookie этого браузера." :
+        "Данные сохраняются в IndexedDB этого браузера. Очистка данных сайта удалит их."),
+    ]);
+  }
+
+  function searchChats() {
+    const input = field("Название или текст сообщения", "query", "", { focus: true, required: false });
+    const results = listOf();
+    const search = () => {
+      const term = input.lastChild.value.toLowerCase();
+      results.replaceChildren();
+      for (const chat of state.chats) {
+        const found = term && chat.messages.find((m) => m.text.toLowerCase().includes(term));
+        if (chat.title.toLowerCase().includes(term) || found) {
+          results.append(menuEntry(chat.title, found?.text?.slice(0, 100), "MessageSquare", () => pickChat(chat.id)));
+        }
+      }
+      if (!results.childElementCount) results.append(el("small", "", "Диалоги не найдены"));
+    };
+    input.oninput = search;
+    search();
+    show("Поиск чатов", [input, results]);
+  }
+
+  function chatMenu(chat) {
+    if (!chat) return toast("Сначала напиши сообщение.");
+    const back = () => chatMenu(chat);
+    function deleteChat(clear) {
+      if (isBusy()) return toast("Дождись ответа или останови генерацию.");
+      confirmRemoval(clear ? "Очистить чат?" : "Удалить чат?", chat.title, back, () => {
+        if (clear) chat.messages = [];
+        else state.chats.splice(state.chats.indexOf(chat), 1);
+        pickChat(!clear && state.active === chat.id ? null : state.active);
+      });
+    }
+    show("Действия с чатом", [
+      el("p", "", chat.title),
+      btn("Переименовать", "Pencil", () => show("Переименовать чат", [
+        form([field("Название", "title", chat.title, { max: 90, focus: true })], "Сохранить", ({ title }) => {
+          chat.title = title;
+          change();
+          closePanel();
+        }),
+      ], back)),
+      btn("Экспорт в Markdown", "Download", () => { exportChat(chat); closePanel(); }),
+      btn("Очистить историю", "Eraser", () => deleteChat(true)),
+      btn("Удалить чат", "Trash2", () => deleteChat(false), "danger"),
+    ]);
+  }
+
+  return { models, library, personas: characters, memory, settings: preferences, chat: chatMenu, search: searchChats,
+    noteEditor, factEditor };
+}

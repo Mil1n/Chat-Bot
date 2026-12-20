@@ -1,103 +1,86 @@
 import { createServer } from "node:http";
 import { readFile } from "node:fs/promises";
-import { extname, join, normalize } from "node:path";
+import { mkdirSync } from "node:fs";
+import { dirname, extname, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
+import { ApiError, chat, models } from "./backend/providers.js";
+import { openStore } from "./backend/store.js";
 
-const port = process.env.PORT || 8000;
-const publicDir = process.cwd();
-const mimeTypes = {
-  ".html": "text/html; charset=utf-8",
-  ".css": "text/css; charset=utf-8",
-  ".js": "text/javascript; charset=utf-8",
-  ".json": "application/json; charset=utf-8",
+const mime = {
+  ".html": "text/html", ".css": "text/css", ".js": "text/javascript", ".mjs": "text/javascript",
+  ".svg": "image/svg+xml", ".json": "application/json", ".woff2": "font/woff2", ".txt": "text/plain",
 };
 
-function sendJson(response, statusCode, data) {
-  response.writeHead(statusCode, { "Content-Type": "application/json; charset=utf-8" });
-  response.end(JSON.stringify(data));
+function json(res, status, value) {
+  res.writeHead(status, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
+  res.end(JSON.stringify(value));
 }
 
-async function readRequestBody(request) {
+async function body(req, limit) {
+  if (req.headers["content-type"]?.split(";")[0] !== "application/json") {
+    throw new ApiError(415, "Ожидается JSON.");
+  }
   const chunks = [];
-
-  for await (const chunk of request) {
+  let size = 0;
+  for await (const chunk of req) {
+    size += chunk.length;
+    if (size > limit) throw new ApiError(413, "Слишком много данных.");
     chunks.push(chunk);
   }
-
-  return JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}");
-}
-
-async function handleAiChat(request, response) {
-  const { message, persona, customPersona, debate, userProfile, history } = await readRequestBody(request);
-
-  if (!process.env.OPENAI_API_KEY) {
-    sendJson(response, 503, {
-      answer:
-        "AI backend запущен, но OPENAI_API_KEY не задан. Пока отвечаю локальной логикой в браузере.",
-    });
-    return;
-  }
-
-  const aiResponse = await fetch("https://api.openai.com/v1/responses", {
-    method: "POST",
-    headers: {
-      Authorization: `Bearer ${process.env.OPENAI_API_KEY}`,
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify({
-      model: process.env.OPENAI_MODEL || "gpt-4.1-mini",
-      input: [
-        {
-          role: "system",
-          content:
-            `Ты браузерный учебный чат-бот с характером '${persona}'. ` +
-            `Имя пользователя: ${userProfile?.name || "неизвестно"}. ` +
-            `Своя персона: ${customPersona || "не задана"}. ` +
-            `Режим дискуссии: ${debate ? "включён" : "выключен"}. ` +
-            "Имей аккуратное мнение, объясняй просто, не выдумывай факты, признавай неопределённость и указывай уровень уверенности.",
-        },
-        ...history.map((item) => ({
-          role: item.sender === "user" ? "user" : "assistant",
-          content: item.text,
-        })),
-        { role: "user", content: message },
-      ],
-    }),
-  });
-
-  if (!aiResponse.ok) {
-    sendJson(response, aiResponse.status, { answer: "AI API временно не ответил. Используй локальный режим." });
-    return;
-  }
-
-  const data = await aiResponse.json();
-  sendJson(response, 200, { answer: data.output_text });
-}
-
-async function serveStatic(request, response) {
-  const requestedPath = new URL(request.url, `http://${request.headers.host}`).pathname;
-  const safePath = normalize(requestedPath === "/" ? "/index.html" : requestedPath).replace(/^\.\.(\/|\\|$)/, "");
-  const filePath = join(publicDir, safePath);
-  const file = await readFile(filePath);
-  response.writeHead(200, { "Content-Type": mimeTypes[extname(filePath)] || "text/plain; charset=utf-8" });
-  response.end(file);
-}
-
-createServer(async (request, response) => {
   try {
-    if (request.method === "POST" && request.url === "/api/chat") {
-      await handleAiChat(request, response);
-      return;
-    }
-
-    if (request.method === "GET") {
-      await serveStatic(request, response);
-      return;
-    }
-
-    sendJson(response, 405, { error: "Method not allowed" });
-  } catch (error) {
-    sendJson(response, 404, { error: "Not found", details: error.message });
+    return JSON.parse(Buffer.concat(chunks).toString("utf8")) ?? {};
+  } catch {
+    throw new ApiError(400, "Не удалось разобрать JSON.");
   }
-}).listen(port, () => {
-  console.log(`Chat-Bot server: http://localhost:${port}`);
-});
+}
+
+export function createApp({ env = process.env, request } = {}) {
+  const filename = env.DB_PATH || "data/milo.sqlite";
+  mkdirSync(dirname(filename), { recursive: true });
+  const store = openStore(filename);
+  const server = createServer(async (req, res) => {
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    res.setHeader("Content-Security-Policy", "default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; connect-src 'self' blob:; worker-src 'self' blob:; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'");
+    try {
+      const path = new URL(req.url, "http://localhost").pathname;
+      if (path.startsWith("/api/")) {
+        if (req.headers["sec-fetch-site"] === "cross-site" ||
+            (req.headers.origin && new URL(req.headers.origin).host !== req.headers.host)) {
+          throw new ApiError(403, "Недопустимый источник.");
+        }
+        const id = req.headers.cookie?.match(/(?:^|;\s*)milo=([\w-]+)/)?.[1] || "";
+        if (path === "/api/state" && req.method === "GET") {
+          return json(res, 200, { ...store.read(id, res), models: models(env) });
+        }
+        if (path === "/api/state" && req.method === "PUT") {
+          return json(res, 200, store.write(id, await body(req, 16 * 1024 * 1024)));
+        }
+        if (path === "/api/chat" && req.method === "POST") {
+          const controller = new AbortController();
+          res.once("close", () => { if (!res.writableEnded) controller.abort(); });
+          return json(res, 200, await chat(await body(req, 256 * 1024), env, request, controller.signal));
+        }
+      }
+      const file = path === "/" ? "index.html" : path.slice(1);
+      const type = mime[extname(file)];
+      if (req.method !== "GET" || !type || !/^[\w-]+\.[\w]+$/.test(file)) {
+        throw new ApiError(404, "Страница не найдена.");
+      }
+      const data = await readFile(new URL(`./dist/${file}`, import.meta.url));
+      res.writeHead(200, { "Content-Type": type, "Cache-Control": "no-cache" });
+      res.end(data);
+    } catch (error) {
+      const status = error instanceof ApiError ? error.status : error.code === "ENOENT" ? 404 : 500;
+      if (status === 500) console.error("Server error", error.code || error.name);
+      json(res, status, { error: error instanceof ApiError ? error.message : "Запрос не выполнен." });
+    }
+  });
+  server.on("close", () => store.close());
+  return server;
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+  const port = Number(process.env.PORT || 3000);
+  const host = process.env.HOST || "127.0.0.1";
+  createApp().listen(port, host, () => console.log(`Milo • http://${host}:${port}`));
+}

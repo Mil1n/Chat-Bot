@@ -1,472 +1,278 @@
-const chatMessages = document.querySelector("#chatMessages");
-const chatForm = document.querySelector("#chatForm");
-const userInput = document.querySelector("#userInput");
-const quickButtons = document.querySelectorAll("[data-question]");
-const personaSelect = document.querySelector("#personaSelect");
-const themeToggle = document.querySelector("#themeToggle");
-const clearChat = document.querySelector("#clearChat");
-const userName = document.querySelector("#userName");
-const debateMode = document.querySelector("#debateMode");
-const customPersona = document.querySelector("#customPersona");
-const savePersona = document.querySelector("#savePersona");
-const faqAdminForm = document.querySelector("#faqAdminForm");
-const faqTopic = document.querySelector("#faqTopic");
-const faqKeywords = document.querySelector("#faqKeywords");
-const faqAnswer = document.querySelector("#faqAnswer");
-const statsPanel = document.querySelector("#statsPanel");
-const knowledgeUpload = document.querySelector("#knowledgeUpload");
-const voiceInput = document.querySelector("#voiceInput");
-const exportChat = document.querySelector("#exportChat");
+import { $, btn, el, icon, initUI, closePanel, speech, toast, voiceInput } from "./src/ui.js";
+import { initialState, connect, trackChanges } from "./src/storage.js";
+import { character, correction, noteRequest, providers, respond } from "./src/assistant.js";
+import { readDocument, docSize, maxChars } from "./src/documents.js";
+import { createPanels } from "./src/panels.js";
+import { renderMessage, waiting } from "./src/messages.js";
 
-const storageKeys = {
-  messages: "chatBot.messages",
-  theme: "chatBot.theme",
-  persona: "chatBot.persona",
-  ratings: "chatBot.ratings",
-  customFaq: "chatBot.customFaq",
-  customKnowledge: "chatBot.customKnowledge",
-  customPersona: "chatBot.customPersona",
-  userProfile: "chatBot.userProfile",
-  debate: "chatBot.debate",
-};
+const input = $("#userInput");
+const form = $("#chatForm");
+const thread = $("#thread");
+const main = $("main");
+const mobile = matchMedia("(max-width: 800px)");
 
-const personaPrefixes = {
-  friendly: "😊 По-дружески: ",
-  expert: "🧠 Экспертно: ",
-  strict: "📌 Коротко и строго: ",
-  funny: "😄 Моё ботское мнение: ",
-  custom: "🎭 По моей личности: ",
-};
-
-const greetings = ["привет", "здравствуй", "hello", "hi", "добрый"];
-const farewells = ["пока", "выход", "стоп", "до свидания", "закончить"];
-const opinionTriggers = ["мнение", "думаешь", "считаешь", "позиция", "как лучше", "что выбрать"];
-const debateTriggers = ["поспорь", "спор", "не согласен", "дискуссия", "возрази"];
-
-let faq = [];
-let opinions = [];
-let knowledge = [];
-let messages = [];
-let ratings = loadFromStorage(storageKeys.ratings, []);
-let userProfile = loadFromStorage(storageKeys.userProfile, { name: "" });
-
-function loadFromStorage(key, fallback) {
-  try {
-    return JSON.parse(localStorage.getItem(key)) ?? fallback;
-  } catch {
-    return fallback;
-  }
+function report(message) {
+  $("#warning").hidden = !message;
+  $("#warning").textContent = message;
 }
 
-function saveToStorage(key, value) {
-  localStorage.setItem(key, JSON.stringify(value));
-}
-
-function normalizeText(text) {
-  return text.toLowerCase().replace(/ё/g, "е").trim();
-}
-
-function includesAny(text, words) {
-  return words.some((word) => text.includes(normalizeText(word)));
-}
-
-function keywordize(text) {
-  return normalizeText(text)
-    .split(/[^a-zа-я0-9]+/i)
-    .filter((word) => word.length > 2);
-}
-
-function getTopicsHint() {
-  const faqTopics = faq.map((item) => item.topic);
-  const opinionTopics = opinions.map((item) => `мнение: ${item.topic}`);
-  const knowledgeTopics = knowledge.map((item) => `источник: ${item.title}`);
-  return [...faqTopics, ...opinionTopics, ...knowledgeTopics, "RAG", "AI API"].join(", ");
-}
-
-function getBestScoredItem(items, normalizedMessage) {
-  let bestMatch = null;
-  let bestScore = 0;
-
-  items.forEach((item) => {
-    const score = item.keywords.reduce((total, keyword) => {
-      return normalizedMessage.includes(normalizeText(keyword)) ? total + 1 : total;
-    }, 0);
-
-    if (score > bestScore) {
-      bestScore = score;
-      bestMatch = item;
-    }
-  });
-
-  return { item: bestMatch, score: bestScore };
-}
-
-function getConfidence(score) {
-  if (score >= 2) {
-    return "уверен";
-  }
-
-  if (score === 1) {
-    return "примерно уверен";
-  }
-
-  return "лучше проверить";
-}
-
-function withPersona(text) {
-  const namePart = userProfile.name ? `${userProfile.name}, ` : "";
-  const customNote = personaSelect.value === "custom" && customPersona.value.trim()
-    ? ` (${customPersona.value.trim()})`
-    : "";
-  return `${personaPrefixes[personaSelect.value]}${namePart}${text}${customNote}`;
-}
-
-function addDebateFrame(answer) {
-  if (!debateMode.checked) {
-    return answer;
-  }
-
-  return `${answer}\n\n🗣️ Альтернативная точка зрения: можно спорить с этим ответом, если цель — не скорость, а глубина и качество решения.`;
-}
-
-function formatAnswer(answer, confidence, source) {
-  const sourceLine = source ? `\nИсточник: ${source}` : "";
-  return `${addDebateFrame(answer)}\n\nУверенность: ${confidence}.${sourceLine}`;
-}
-
-function findOpinionAnswer(normalizedMessage) {
-  if (!includesAny(normalizedMessage, opinionTriggers) && !includesAny(normalizedMessage, debateTriggers)) {
-    return null;
-  }
-
-  const { item, score } = getBestScoredItem(opinions, normalizedMessage);
-  const answer = item
-    ? item.answer
-    : "для учебного бота главное — не казаться всезнающим, а честно объяснять логику и помогать двигаться дальше.";
-
-  return formatAnswer(withPersona(answer), getConfidence(score), item ? `faq.json / opinions / ${item.topic}` : null);
-}
-
-function findKnowledgeAnswer(normalizedMessage) {
-  const { item, score } = getBestScoredItem(knowledge, normalizedMessage);
-
-  if (!item) {
-    return null;
-  }
-
-  return formatAnswer(`📚 Нашёл в базе знаний «${item.title}»: ${item.content}`, getConfidence(score), item.source || item.title);
-}
-
-async function askAiBackend(message) {
-  try {
-    const response = await fetch("/api/chat", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        message,
-        persona: personaSelect.value,
-        customPersona: customPersona.value,
-        debate: debateMode.checked,
-        userProfile,
-        history: messages.slice(-8),
-      }),
-    });
-
-    if (!response.ok) {
-      return null;
-    }
-
-    const data = await response.json();
-    return data.answer || null;
-  } catch {
-    return null;
-  }
-}
-
-function findLocalAnswer(message) {
-  const normalizedMessage = normalizeText(message);
-
-  if (includesAny(normalizedMessage, greetings)) {
-    return formatAnswer(withPersona("привет! Спроси про старт, цену, Telegram, технологии, RAG, AI API или моё мнение."), "уверен");
-  }
-
-  if (includesAny(normalizedMessage, farewells)) {
-    return formatAnswer(withPersona("пока! Если захочешь продолжить, просто напиши новый вопрос."), "уверен");
-  }
-
-  const opinionAnswer = findOpinionAnswer(normalizedMessage);
-
-  if (opinionAnswer) {
-    return opinionAnswer;
-  }
-
-  const knowledgeAnswer = findKnowledgeAnswer(normalizedMessage);
-
-  if (knowledgeAnswer) {
-    return knowledgeAnswer;
-  }
-
-  const { item, score } = getBestScoredItem(faq, normalizedMessage);
-
-  if (item) {
-    return formatAnswer(item.answer, getConfidence(score), `faq.json / ${item.topic}`);
-  }
-
-  return formatAnswer(`Я пока не знаю точный ответ. Попробуй спросить про темы: ${getTopicsHint()}.`, "лучше проверить");
-}
-
-async function getBotAnswer(message) {
-  const aiAnswer = await askAiBackend(message);
-  return aiAnswer || findLocalAnswer(message);
-}
-
-function renderMessages() {
-  chatMessages.innerHTML = "";
-  messages.forEach((message) => addMessageToDom(message));
-  chatMessages.scrollTop = chatMessages.scrollHeight;
-}
-
-function addMessageToDom(message) {
-  const messageElement = document.createElement("div");
-  messageElement.className = `message ${message.sender}`;
-  messageElement.textContent = message.text;
-
-  if (message.sender === "bot") {
-    const rating = document.createElement("div");
-    rating.className = "rating";
-    rating.innerHTML = `
-      <button type="button" data-rating="up" data-id="${message.id}">👍</button>
-      <button type="button" data-rating="down" data-id="${message.id}">👎</button>
-    `;
-    messageElement.append(rating);
-  }
-
-  chatMessages.append(messageElement);
-}
-
-function addMessage(text, sender) {
-  const message = {
-    id: crypto.randomUUID(),
-    text,
-    sender,
-    createdAt: new Date().toISOString(),
-  };
-
-  messages.push(message);
-  saveToStorage(storageKeys.messages, messages);
-  addMessageToDom(message);
-  chatMessages.scrollTop = chatMessages.scrollHeight;
-  return message;
-}
-
-function typeBotAnswer(message, answer) {
-  message.text = "";
-  const characters = [...answer];
-  let index = 0;
-
-  const timer = window.setInterval(() => {
-    message.text += characters[index] || "";
-    index += 1;
-    saveToStorage(storageKeys.messages, messages);
-    renderMessages();
-
-    if (index >= characters.length) {
-      window.clearInterval(timer);
-    }
-  }, 12);
-}
-
-async function sendMessage(text) {
-  const cleanText = text.trim();
-
-  if (!cleanText) {
-    return;
-  }
-
-  addMessage(cleanText, "user");
-  userInput.value = "";
-
-  const thinkingMessage = addMessage("Печатаю ответ…", "bot");
-  const answer = await getBotAnswer(cleanText);
-  typeBotAnswer(thinkingMessage, answer);
-}
-
-function setTheme(theme) {
-  document.body.dataset.theme = theme;
-  themeToggle.textContent = theme === "dark" ? "☀️ Светлая тема" : "🌙 Тёмная тема";
-  saveToStorage(storageKeys.theme, theme);
-}
-
-function updateStats() {
-  const up = ratings.filter((item) => item.rating === "up").length;
-  const down = ratings.filter((item) => item.rating === "down").length;
-  const weakTopics = down > up ? "Нужно улучшить ответы с плохими оценками." : "Критичных слабых мест пока не видно.";
-  statsPanel.textContent = `👍 ${up} / 👎 ${down}. ${weakTopics}`;
-}
-
-function exportDialog() {
-  const content = messages
-    .map((message) => `[${message.createdAt}] ${message.sender === "user" ? "Пользователь" : "Бот"}: ${message.text}`)
-    .join("\n\n");
-  const blob = new Blob([content], { type: "text/markdown;charset=utf-8" });
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = "chat-history.md";
-  link.click();
-  URL.revokeObjectURL(url);
-}
-
-async function loadData() {
-  const [faqResponse, knowledgeResponse] = await Promise.all([
-    fetch("faq.json"),
-    fetch("knowledge.json"),
+async function start() {
+  initUI();
+  const [store, faq, knowledge] = await Promise.all([
+    connect(), fetch("faq.json").then((r) => r.json()), fetch("knowledge.json").then((r) => r.json()),
   ]);
-  const faqData = await faqResponse.json();
-  faq = [...faqData.faq, ...loadFromStorage(storageKeys.customFaq, [])];
-  opinions = faqData.opinions;
-  knowledge = [...(await knowledgeResponse.json()), ...loadFromStorage(storageKeys.customKnowledge, [])];
-}
+  const base = { ...faq, knowledge };
+  const state = store.state || initialState(localStorage);
+  const { settings } = state;
+  if (!store.models[settings.provider]) settings.provider = "local";
+  const save = trackChanges(store, state, report);
+  const current = () => state.chats.find((c) => c.id === state.active);
+  const jobs = new Map();
+  let learning = null;
+  const panels = createPanels({ state, store, change, pickChat, upload, remember, isBusy: () => jobs.size > 0 });
 
-function boot() {
-  const savedTheme = localStorage.getItem(storageKeys.theme) || "light";
-  const savedPersona = localStorage.getItem(storageKeys.persona) || "friendly";
-  const savedCustomPersona = localStorage.getItem(storageKeys.customPersona) || "";
-  const savedDebate = localStorage.getItem(storageKeys.debate) === "true";
-  messages = loadFromStorage(storageKeys.messages, []);
-
-  userName.value = userProfile.name;
-  personaSelect.value = savedPersona;
-  customPersona.value = savedCustomPersona;
-  debateMode.checked = savedDebate;
-  setTheme(savedTheme);
-  updateStats();
-
-  if (messages.length === 0) {
-    addMessage("Привет! Я умный бот: помню профиль, редактирую FAQ, цитирую источники, спорю и экспортирую чат.", "bot");
-  } else {
-    renderMessages();
+  function change() {
+    refresh();
+    save();
   }
-}
 
-chatForm.addEventListener("submit", (event) => {
-  event.preventDefault();
-  sendMessage(userInput.value);
-});
+  function refresh() {
+    document.body.dataset.theme = settings.theme;
+    document.body.dataset.accent = settings.accent;
+    $("#themeToggle").replaceChildren(icon(settings.theme === "dark" ? "Sun" : "Moon"));
+    $("#modelLabel").textContent = settings.provider === "local" ? "Локальный режим" : providers[settings.provider];
+    $("#personaLabel").textContent = character(state).name;
+    $("#avatar").replaceChildren(settings.name ? [...settings.name][0].toUpperCase() : icon("UserRound"));
+    $("#profileLabel").textContent = settings.name || "Мой профиль";
+    $("#settings").title = "Настройки";
+    $("#greeting").replaceChildren(settings.name ? "Привет, " : "Привет, я ", el("span", "", (settings.name || "Мило") + "!"));
+    document.title = (current()?.title || "Персональный помощник") + " · Milo";
+    const history = $("#history");
+    history.replaceChildren();
+    if (!state.chats.length) history.append(el("p", "muted", "Здесь появятся твои чаты"));
+    for (const chat of state.chats) {
+      const open = btn("", "MessageSquare", () => pickChat(chat.id));
+      open.title = chat.title;
+      open.append(el("span", "truncate", chat.title));
+      history.append(el("div", chat.id === state.active ? "row selected" : "row", open,
+        btn("Меню чата", "Ellipsis", () => panels.chat(chat), "icon")));
+    }
+    $("#chatMenu").hidden = !current();
+    $("#chatMenu").title = current()?.title || "Действия с чатом";
+    $("#attach").title = state.documents.length ? `База знаний · ${state.documents.length} файлов. Добавить файл` : "Добавить файл";
+  }
 
-quickButtons.forEach((button) => {
-  button.addEventListener("click", () => sendMessage(button.dataset.question));
-});
+  function updateInput() {
+    const busy = jobs.has(state.active);
+    const sendButton = $("#send");
+    sendButton.disabled = !busy && !input.value.trim();
+    sendButton.title = busy ? "Остановить" : "Отправить";
+    sendButton.setAttribute("aria-label", sendButton.title);
+    sendButton.replaceChildren(icon(busy ? "Square" : "ArrowUp"));
+    input.style.height = "auto";
+    input.style.height = input.scrollHeight + "px";
+    input.placeholder = learning ? "Напиши правильный ответ…" : "Напиши сообщение…";
+    $("#context").hidden = !learning;
+    $("#context span").textContent = learning ? "Обучение · " + learning : "";
+  }
 
-personaSelect.addEventListener("change", () => {
-  saveToStorage(storageKeys.persona, personaSelect.value);
-  addMessage(`Характер переключён: ${personaSelect.selectedOptions[0].textContent}.`, "bot");
-});
+  function learn(question) {
+    learning = question;
+    updateInput();
+    input.focus();
+  }
 
-userName.addEventListener("change", () => {
-  userProfile.name = userName.value.trim();
-  saveToStorage(storageKeys.userProfile, userProfile);
-  addMessage(userProfile.name ? `Запомнил имя: ${userProfile.name}.` : "Имя очищено.", "bot");
-});
-
-savePersona.addEventListener("click", () => {
-  saveToStorage(storageKeys.customPersona, customPersona.value.trim());
-  personaSelect.value = "custom";
-  saveToStorage(storageKeys.persona, "custom");
-  addMessage("Сохранил новую личность и включил характер «Свой».", "bot");
-});
-
-debateMode.addEventListener("change", () => {
-  saveToStorage(storageKeys.debate, String(debateMode.checked));
-});
-
-themeToggle.addEventListener("click", () => {
-  const nextTheme = document.body.dataset.theme === "dark" ? "light" : "dark";
-  setTheme(nextTheme);
-});
-
-clearChat.addEventListener("click", () => {
-  messages = [];
-  saveToStorage(storageKeys.messages, messages);
-  renderMessages();
-  addMessage("История очищена. Начинаем заново!", "bot");
-});
-
-faqAdminForm.addEventListener("submit", (event) => {
-  event.preventDefault();
-  const newItem = {
-    topic: faqTopic.value.trim(),
-    keywords: faqKeywords.value.split(",").map((keyword) => keyword.trim()).filter(Boolean),
-    answer: faqAnswer.value.trim(),
-  };
-  const customFaq = [...loadFromStorage(storageKeys.customFaq, []), newItem];
-  saveToStorage(storageKeys.customFaq, customFaq);
-  faq.push(newItem);
-  faqAdminForm.reset();
-  addMessage(`Добавил FAQ-тему «${newItem.topic}».`, "bot");
-});
-
-knowledgeUpload.addEventListener("change", async () => {
-  const uploaded = [];
-
-  for (const file of knowledgeUpload.files) {
-    const content = await file.text();
-    uploaded.push({
-      title: file.name,
-      source: file.name,
-      keywords: keywordize(`${file.name} ${content}`).slice(0, 40),
-      content: content.slice(0, 700),
+  function render(scroll = true) {
+    const messages = current()?.messages || [];
+    const busy = jobs.has(state.active);
+    main.classList.toggle("empty", !messages.length && !busy);
+    const nodes = messages.map((message, index) => {
+      const previous = messages[index - 1];
+      const last = index === messages.length - 1 && !busy;
+      const question = previous?.sender === "user" && !message.receipt && previous.text;
+      return renderMessage(message, {
+        send, last,
+        vote: () => { save(); render(false); },
+        retry: last && question ? () => send(question, true) : null,
+        teach: question && !busy ? () => learn(question) : null,
+      });
     });
+    if (busy) nodes.push(waiting());
+    $("#chatMessages").replaceChildren(...nodes);
+    updateInput();
+    if (scroll) thread.scrollTop = thread.scrollHeight;
   }
 
-  const customKnowledge = [...loadFromStorage(storageKeys.customKnowledge, []), ...uploaded];
-  saveToStorage(storageKeys.customKnowledge, customKnowledge);
-  knowledge.push(...uploaded);
-  addMessage(`Загрузил файлов в базу знаний: ${uploaded.length}.`, "bot");
-});
-
-voiceInput.addEventListener("click", () => {
-  const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
-
-  if (!SpeechRecognition) {
-    addMessage("Голосовой ввод не поддерживается в этом браузере.", "bot");
-    return;
+  function pickChat(id) {
+    closePanel();
+    document.body.classList.remove("drawer");
+    window.speechSynthesis?.cancel();
+    state.active = id;
+    learning = null;
+    input.value = "";
+    change();
+    render();
+    if (!mobile.matches) input.focus();
   }
 
-  const recognition = new SpeechRecognition();
-  recognition.lang = "ru-RU";
-  recognition.start();
-  recognition.onresult = (event) => {
-    userInput.value = event.results[0][0].transcript;
-    sendMessage(userInput.value);
+  function ensureChat(question) {
+    let chat = current();
+    if (!chat) {
+      chat = { id: crypto.randomUUID(), title: question.replace(/\s+/g, " ").slice(0, 52), messages: [] };
+      state.active = chat.id;
+    }
+    state.chats = [chat, ...state.chats.filter((c) => c !== chat)];
+    return chat;
+  }
+
+  function message(sender, text, extras = {}) {
+    return { id: crypto.randomUUID(), createdAt: new Date().toISOString(), sender, text, ...extras };
+  }
+
+  function remember(text, response) {
+    const chat = ensureChat(text);
+    chat.messages.push(message("user", text, { personal: true }),
+      message("bot", response, { personal: true, source: "Память", receipt: true }));
+    learning = null;
+    input.value = "";
+    change();
+    render();
+  }
+
+  async function send(text, retry = false, skipCorrection = false) {
+    const question = text.trim();
+    if (!question || jobs.has(state.active)) return;
+    const lesson = learning ? { question: learning, answer: question } : correction(question, current()?.messages);
+    if (!skipCorrection && !retry && lesson) {
+      panels.factEditor(lesson, (prompt, answer) => {
+        remember(answer, `Запомнил! Теперь я знаю, как ответить на вопрос «${prompt}».`);
+      }, null, () => {
+        learning = null;
+        send(question, false, true);
+      });
+      return;
+    }
+    const note = noteRequest(question);
+    if (note) return panels.noteEditor({ text: note }, question);
+    const chat = ensureChat(question);
+    const provider = settings.provider;
+    const history = retry ? chat.messages.slice(0, -2) : chat.messages.slice();
+    const controller = new AbortController();
+    jobs.set(chat.id, controller);
+    const outgoing = message("user", question, { provider });
+    if (!retry) {
+      input.value = "";
+      chat.messages.push(outgoing);
+      change();
+    }
+    render();
+    try {
+      const answer = await respond({ state, base, question, history, signal: controller.signal });
+      if (controller.signal.aborted) return;
+      if (retry) chat.messages.splice(-2, 2, outgoing);
+      const usedModel = provider !== "local" && !answer.fallback && !question.startsWith("/") && answer.source !== "Память";
+      if (!usedModel) outgoing.provider = "local";
+      chat.messages.push(message("bot", answer.text, {
+        ...answer, provider: outgoing.provider, providerName: usedModel ? providers[provider] : "Локально",
+      }));
+      if (settings.speak && state.active === chat.id) {
+        window.speechSynthesis?.cancel();
+        speech(answer.text);
+      }
+    } catch (error) {
+      if (!controller.signal.aborted) toast("Не удалось получить ответ. Попробуй ещё раз.");
+    } finally {
+      jobs.delete(chat.id);
+      save();
+      if (state.active === chat.id) {
+        render();
+        $("#chatMessages .bot:last-child")?.classList.add("arrival");
+      }
+    }
+  }
+
+  function upload() {
+    closePanel();
+    $("#knowledgeUpload").click();
+  }
+  $("#knowledgeUpload").onchange = async (event) => {
+    const files = [...event.target.files];
+    event.target.value = "";
+    for (const file of files) {
+      toast("Читаю " + file.name);
+      try {
+        const document = await readDocument(file);
+        const size = state.documents.reduce((n, d) => n + docSize(d), 0);
+        if (docSize(document) + size > maxChars) throw new Error("База превысит 1,5 млн символов. Удали лишние документы.");
+        state.documents.unshift(document);
+        change();
+        toast(`${file.name} добавлен в базу знаний`);
+      } catch (error) {
+        toast(`${file.name} — ${error.message}`);
+        break;
+      }
+    }
   };
-});
 
-exportChat.addEventListener("click", exportDialog);
-
-chatMessages.addEventListener("click", (event) => {
-  const button = event.target.closest("[data-rating]");
-
-  if (!button) {
-    return;
-  }
-
-  ratings.push({
-    messageId: button.dataset.id,
-    rating: button.dataset.rating,
-    createdAt: new Date().toISOString(),
+  document.querySelectorAll("[data-panel]").forEach((button) => {
+    button.onclick = () => {
+      document.body.classList.remove("drawer");
+      panels[button.dataset.panel](current());
+    };
   });
-  saveToStorage(storageKeys.ratings, ratings);
-  button.closest(".rating").textContent = "Спасибо за оценку!";
-  updateStats();
-});
-
-loadData()
-  .then(boot)
-  .catch(() => {
-    faq = [];
-    opinions = [];
-    knowledge = [];
-    boot();
-    addMessage("Не смог загрузить JSON-базу. Запусти проект через локальный сервер: python3 -m http.server 8000.", "bot");
+  document.querySelectorAll("[data-question]").forEach((button) => {
+    button.onclick = () => send(button.dataset.question);
   });
+  $("#attach").onclick = upload;
+  $("#context button").onclick = () => learn(null);
+  $("#newChat").onclick = () => pickChat(null);
+  $("#showNav").onclick = () => {
+    if (mobile.matches) document.body.classList.add("drawer");
+    else document.body.classList.remove("collapsed");
+  };
+  $("#hideNav").onclick = $("#scrim").onclick = () => {
+    document.body.classList.remove("drawer");
+    if (!mobile.matches) document.body.classList.add("collapsed");
+  };
+  $("#themeToggle").onclick = () => {
+    settings.theme = settings.theme === "dark" ? "light" : "dark";
+    change();
+  };
+  $("#voiceInput").onclick = () => voiceInput(input);
+  input.oninput = updateInput;
+  input.onkeydown = (event) => {
+    if (event.key === "Enter" && !event.shiftKey && !event.isComposing && !mobile.matches) {
+      event.preventDefault();
+      if (!jobs.has(state.active)) form.requestSubmit();
+    }
+  };
+  form.onsubmit = (event) => {
+    event.preventDefault();
+    if (!jobs.has(state.active)) send(input.value);
+  };
+  $("#send").onclick = (event) => {
+    if (jobs.has(state.active)) {
+      event.preventDefault();
+      jobs.get(state.active).abort();
+    }
+  };
+  document.addEventListener("keydown", (event) => {
+    if ($("#panel").open) return;
+    if (event.key === "Escape") {
+      document.body.classList.remove("drawer");
+      if (learning) learn(null);
+    }
+    if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
+      event.preventDefault();
+      panels.search();
+    }
+  });
+  refresh();
+  render();
+  if (!store.state) save();
+}
+
+start().catch((error) => {
+  report("Не удалось загрузить чат. Обнови страницу. " + error.message);
+  console.error(error);
+});
