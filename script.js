@@ -1,3 +1,4 @@
+import { login } from "./src/session.js";
 import { $, btn, el, icon, initUI, closePanel, speech, toast, voiceInput } from "./src/ui.js";
 import { initialState, connect, trackChanges } from "./src/storage.js";
 import { character, correction, noteRequest, providers, respond } from "./src/assistant.js";
@@ -22,14 +23,24 @@ async function start() {
     connect(), fetch("faq.json").then((r) => r.json()), fetch("knowledge.json").then((r) => r.json()),
   ]);
   const base = { ...faq, knowledge };
-  const state = store.state || initialState(localStorage);
+  if (!store) return login();
+  const state = store.state || initialState(store.account ? null : localStorage);
   const { settings } = state;
   if (!store.models[settings.provider]) settings.provider = "local";
+  if (!store.semantic) settings.semantic = false;
   const save = trackChanges(store, state, report);
   const current = () => state.chats.find((c) => c.id === state.active);
   const jobs = new Map();
   let learning = null;
-  const panels = createPanels({ state, store, change, pickChat, upload, remember, isBusy: () => jobs.size > 0 });
+  const panels = createPanels({
+    state, store, change, pickChat, upload, remember, isBusy: () => jobs.size > 0,
+    restore(next) {
+      Object.assign(settings, next.settings);
+      Object.assign(state, next, { settings });
+      pickChat(state.active);
+      toast("Архив импортирован");
+    },
+  });
 
   function change() {
     refresh();
@@ -43,7 +54,7 @@ async function start() {
     $("#modelLabel").textContent = settings.provider === "local" ? "Локальный режим" : providers[settings.provider];
     $("#personaLabel").textContent = character(state).name;
     $("#avatar").replaceChildren(settings.name ? [...settings.name][0].toUpperCase() : icon("UserRound"));
-    $("#profileLabel").textContent = settings.name || "Мой профиль";
+    $("#profileLabel").textContent = settings.name || store.account || "Мой профиль";
     $("#settings").title = "Настройки";
     $("#greeting").replaceChildren(settings.name ? "Привет, " : "Привет, я ", el("span", "", (settings.name || "Мило") + "!"));
     document.title = (current()?.title || "Персональный помощник") + " · Milo";
@@ -201,7 +212,8 @@ async function start() {
     for (const file of files) {
       toast("Читаю " + file.name);
       try {
-        const document = await readDocument(file);
+        const document = await readDocument(file, toast);
+        if (!document) { toast("Импорт отменён"); continue; }
         const size = state.documents.reduce((n, d) => n + docSize(d), 0);
         if (docSize(document) + size > maxChars) throw new Error("База превысит 1,5 млн символов. Удали лишние документы.");
         state.documents.unshift(document);

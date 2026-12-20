@@ -217,3 +217,68 @@ test("voice controls use browser recognition and synthesis when available", asyn
   await click(page, "Озвучить или остановить");
   expect(await page.evaluate(() => window.spoken)).toContain("Чем займёмся");
 });
+
+test("скан PDF распознаётся локально и сохраняется только после проверки", async ({ page, context }) => {
+  test.setTimeout(90000);
+  await loaded(page);
+  const original = await context.newPage();
+  await original.setContent('<canvas width="1200" height="210" style="width:650px"></canvas>');
+  await original.evaluate(() => {
+    const brush = document.querySelector("canvas").getContext("2d");
+    brush.fillStyle = "white";
+    brush.fillRect(0, 0, 1200, 210);
+    brush.fillStyle = "black";
+    brush.font = "64px Arial";
+    brush.fillText("СЕВЕРНЫЙ МАЯК", 100, 120);
+  });
+  const pdf = await original.pdf();
+  await original.close();
+  const upload = () => page.locator("#knowledgeUpload").setInputFiles({
+    name: "маяк.pdf", mimeType: "application/pdf", buffer: pdf,
+  });
+  await upload();
+  const area = page.getByLabel("Распознанный текст");
+  await expect(area).toHaveValue(/СЕВЕРНЫЙ/i, { timeout: 45000 });
+  await click(page, "Отменить импорт");
+  await click(page, "База знаний");
+  await expect(page.locator("#content")).toContainText("Файлы · 0");
+  await click(page, "Закрыть");
+  await upload();
+  await expect(area).toHaveValue(/СЕВЕРНЫЙ/i, { timeout: 30000 });
+  await area.fill("Северный маяк в Архангельске.");
+  await click(page, "Добавить в базу");
+  await expect(page.locator("#toast")).toContainText("добавлен");
+  await ask(page, "Где маяк?");
+  await expect(reply(page)).toContainText("Архангельске");
+  await expect(page.locator(".bot").last()).toContainText("маяк.pdf · стр. 1");
+});
+
+test("export, preview conflicts, keep or replace an entry in an archive", async ({ page }) => {
+  await loaded(page);
+  await ask(page, "Запомни, что я учу испанский");
+  await click(page, "Запомнить");
+  const transfer = async () => { await page.locator("#settings").click(); await click(page, "Перенос данных"); };
+  await transfer();
+  const output = page.waitForEvent("download");
+  await click(page, "Скачать архив");
+  const path = await (await output).path();
+  await click(page, "Закрыть");
+  await click(page, "Память");
+  await click(page, "Изменить");
+  await page.locator("[name=text]").fill("Я учу английский");
+  await click(page, "Запомнить");
+  await click(page, "Закрыть");
+  await transfer();
+  await page.locator('#panel input[type=file]').setInputFiles(path);
+  await expect(page.locator("#content")).toContainText("Конфликты · 1");
+  await click(page, "Подтвердить импорт");
+  await ask(page, "Что ты обо мне помнишь?");
+  await expect(reply(page)).toContainText("английский");
+  await transfer();
+  await page.locator('#panel input[type=file]').setInputFiles(path);
+  await page.getByLabel(/Заметки ·/).check();
+  await click(page, "Подтвердить импорт");
+  await ask(page, "Что ты обо мне помнишь?");
+  await expect(reply(page)).toContainText("испанский");
+  await saved(page);
+});

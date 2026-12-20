@@ -4,11 +4,13 @@ import { mkdirSync } from "node:fs";
 import { dirname, extname, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { ApiError, chat, models } from "./backend/providers.js";
+import { accounts } from "./backend/accounts.js";
+import { semanticSearch } from "./backend/search.js";
 import { openStore } from "./backend/store.js";
 
 const mime = {
   ".html": "text/html", ".css": "text/css", ".js": "text/javascript", ".mjs": "text/javascript",
-  ".svg": "image/svg+xml", ".json": "application/json", ".woff2": "font/woff2", ".txt": "text/plain",
+  ".svg": "image/svg+xml", ".json": "application/json", ".woff2": "font/woff2", ".txt": "text/plain", ".gz": "application/octet-stream",
 };
 
 function json(res, status, value) {
@@ -38,9 +40,11 @@ export function createApp({ env = process.env, request } = {}) {
   const filename = env.DB_PATH || "data/milo.sqlite";
   mkdirSync(dirname(filename), { recursive: true });
   const store = openStore(filename);
+  const auth = accounts(store.db, env);
+  const semantic = semanticSearch(env);
   const server = createServer(async (req, res) => {
     res.setHeader("X-Content-Type-Options", "nosniff");
-    res.setHeader("Content-Security-Policy", "default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; connect-src 'self' blob:; worker-src 'self' blob:; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'");
+    res.setHeader("Content-Security-Policy", "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; connect-src 'self' blob:; worker-src 'self' blob:; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'");
     try {
       const path = new URL(req.url, "http://localhost").pathname;
       if (path.startsWith("/api/")) {
@@ -48,22 +52,46 @@ export function createApp({ env = process.env, request } = {}) {
             (req.headers.origin && new URL(req.headers.origin).host !== req.headers.host)) {
           throw new ApiError(403, "Недопустимый источник.");
         }
-        const id = req.headers.cookie?.match(/(?:^|;\s*)milo=([\w-]+)/)?.[1] || "";
-        if (path === "/api/state" && req.method === "GET") {
-          return json(res, 200, { ...store.read(id, res), models: models(env) });
+        const guest = req.headers.cookie?.match(/(?:^|;\s*)milo=([\w-]+)/)?.[1] || "";
+        const token = req.headers.cookie?.match(/(?:^|;\s*)milo_session=([\w-]+)/)?.[1] || "";
+        if (path === "/api/login" && req.method === "POST") {
+          await auth.login(await body(req, 2048), req.socket.remoteAddress, res);
+          return json(res, 200, { ok: true });
         }
-        if (path === "/api/state" && req.method === "PUT") {
-          return json(res, 200, store.write(id, await body(req, 16 * 1024 * 1024)));
+        if (path === "/api/logout" && req.method === "POST") {
+          auth.logout(token, res);
+          return json(res, 200, { ok: true });
+        }
+        const user = auth.identity(token, guest);
+        const id = user.workspace;
+        if (path === "/api/state" && req.method === "GET") {
+          const available = models(env);
+          if (!user.cloud) available.openai = available.gemini = null;
+          return json(res, 200, {
+            ...store.read(id, res), models: available, account: user.name, semantic: semantic.available,
+          });
+        }
+        if (path === "/api/state" && ["PUT", "PATCH"].includes(req.method)) {
+          const data = await body(req, 16 * 1024 * 1024);
+          if ((data.account ?? null) !== user.name) throw new ApiError(409, "Аккаунт изменился. Обнови страницу.");
+          return json(res, 200, store.write(id, data));
+        }
+        const controller = new AbortController();
+        res.once("close", () => { if (!res.writableEnded) controller.abort(); });
+        if (path === "/api/search" && req.method === "POST") {
+          const { question } = await body(req, 32000);
+          const state = store.read(id, res).state;
+          return json(res, 200, { hits: await semantic.run(question, state, controller.signal) });
         }
         if (path === "/api/chat" && req.method === "POST") {
-          const controller = new AbortController();
-          res.once("close", () => { if (!res.writableEnded) controller.abort(); });
-          return json(res, 200, await chat(await body(req, 256 * 1024), env, request, controller.signal));
+          const data = await body(req, 256 * 1024);
+          return json(res, 200, await chat(data, env, request, controller.signal, () => auth.reserve(user)));
         }
+        throw new ApiError(404, "Метод не найден.");
       }
       const file = path === "/" ? "index.html" : path.slice(1);
       const type = mime[extname(file)];
-      if (req.method !== "GET" || !type || !/^[\w-]+\.[\w]+$/.test(file)) {
+      if (req.method !== "GET" || !type || !/^[\w-]+(?:\.traineddata)?\.[\w]+$/.test(file)) {
         throw new ApiError(404, "Страница не найдена.");
       }
       const data = await readFile(new URL(`./dist/${file}`, import.meta.url));
@@ -75,7 +103,7 @@ export function createApp({ env = process.env, request } = {}) {
       json(res, status, { error: error instanceof ApiError ? error.message : "Запрос не выполнен." });
     }
   });
-  server.on("close", () => store.close());
+  server.on("close", () => { semantic.close(); store.close(); });
   return server;
 }
 

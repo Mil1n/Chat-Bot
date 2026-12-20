@@ -18,14 +18,15 @@ export function chunks(text, page = null) {
 export const maxChars = 1_500_000;
 export const docSize = (doc) => doc.parts.reduce((n, p) => n + p.text.length, 0);
 
-async function extractPdf(file) {
+async function extractPdf(file, progress) {
   const pdf = await import("pdfjs-dist");
   pdf.GlobalWorkerOptions.workerSrc = new URL("pdf-worker.mjs", document.baseURI).href;
   const task = pdf.getDocument({
     data: new Uint8Array(await file.arrayBuffer()), isEvalSupported: false, useWasm: false,
   });
   task.onPassword = () => task.destroy();
-  const parts = [];
+  const pages = [];
+  let reader;
   try {
     const source = await task.promise;
     if (source.numPages > 500) throw new Error("Слишком много страниц. Максимум 500.");
@@ -33,22 +34,34 @@ async function extractPdf(file) {
     for (let i = 1; i <= source.numPages; i++) {
       const page = await source.getPage(i);
       const { items } = await page.getTextContent();
-      const content = items.map((item) => item.str || "").join(" ");
+      let content = items.map((item) => item.str || "").join(" ").trim();
+      const scan = !content;
+      if (scan) {
+        progress("Распознаю скан · " + i + " из " + source.numPages);
+        reader ??= await (await import("./ocr.js")).createReader();
+        content = await reader.read(page);
+      }
       length += content.length;
       if (length > maxChars) throw new Error("Слишком много текста в PDF.");
-      parts.push(...chunks(content, i));
+      pages.push({ text: content, number: i, scan });
       page.cleanup();
     }
   } finally {
+    await reader?.close();
     await task.destroy();
   }
-  return parts;
+  if (reader) {
+    const { previewScans } = await import("./ocr.js");
+    if (!await previewScans(file.name, pages)) return null;
+  }
+  return pages.flatMap((page) => chunks(page.text, page.number));
 }
 
-export async function readDocument(file) {
+export async function readDocument(file, progress = () => {}) {
   if (!/\.(txt|md|pdf)$/i.test(file.name)) throw new Error("Подойдут файлы TXT, MD или PDF.");
   if (file.size > 12 * 1024 * 1024) throw new Error("Размер файла превышает 12 МБ.");
-  const parts = /\.pdf$/i.test(file.name) ? await extractPdf(file) : chunks(await file.text());
-  if (!parts.length) throw new Error("Не найден текст. Для сканов сначала нужно распознавание.");
+  const parts = /\.pdf$/i.test(file.name) ? await extractPdf(file, progress) : chunks(await file.text());
+  if (!parts) return null;
+  if (!parts.length) throw new Error("Не найден текст. Проверь содержимое файла.");
   return { id: crypto.randomUUID(), title: file.name, parts };
 }

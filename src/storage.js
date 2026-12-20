@@ -1,3 +1,4 @@
+import { changes } from "./state.js";
 import { chunks } from "./documents.js";
 
 export function initialState(storage) {
@@ -64,18 +65,23 @@ export async function connect() {
   if (response.status === 404 || response.ok && !response.headers.get("content-type")?.includes("application/json")) {
     return browserStore();
   }
+  if (response.status === 401) return null;
   if (!response.ok) throw new Error("Сервер не смог загрузить данные.");
-  let { state, version, models } = await response.json();
+  let { state, version, models, account, semantic } = await response.json();
+  let previous = state && changes(state).snapshot;
   return {
-    state, models, mode: "SQLite",
+    state, models, account, semantic, mode: "SQLite",
     async write(value) {
+      const { snapshot, patch } = changes(value, previous || undefined);
+      if (!Object.keys(patch).length) return;
       const result = await fetch("api/state", {
-        method: "PUT", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ state: value, version }),
+        method: "PATCH", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ patch, version, account }),
       });
       const data = await result.json();
       if (!result.ok) throw new Error(data.error);
       version = data.version;
+      previous = snapshot;
     },
   };
 }

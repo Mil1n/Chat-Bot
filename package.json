@@ -1,6 +1,6 @@
 {
   "name": "browser-ai-chat-bot",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "private": true,
   "type": "module",
   "engines": {
@@ -10,15 +10,23 @@
     "build": "node build.js",
     "start": "npm run build && node --env-file-if-exists=.env server.js",
     "test": "node --test tests/*.test.js",
-    "test:e2e": "playwright test"
+    "test:e2e": "playwright test",
+    "account": "node --env-file-if-exists=.env backend/account.js",
+    "search:install": "npm ci --prefix semantic --ignore-scripts",
+    "bench:search": "node semantic/benchmark.js"
   },
   "dependencies": {
     "@fontsource-variable/onest": "^5.3.2",
+    "@tesseract.js-data/eng": "^1.0.0",
+    "@tesseract.js-data/rus": "^1.0.0",
     "dompurify": "^3.5.1",
+    "fflate": "^0.8.4",
     "highlight.js": "^11.13.0",
     "lucide": "^1.94.0",
     "marked": "^18.4.2",
-    "pdfjs-dist": "^6.5.438"
+    "pdfjs-dist": "^6.5.438",
+    "tesseract.js": "^7.0.0",
+    "tesseract.js-core": "^7.0.0"
   },
   "devDependencies": {
     "@playwright/test": "^1.66.1",

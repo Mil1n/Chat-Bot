@@ -71,7 +71,10 @@ export function renderMessage(message, actions) {
   if (message.sender === "user") return el("article", "message user", message.text);
   const mood = message.unknown ? "unsure" : message.rating === "up" ? "happy" : "";
   const reply = el("article", "message bot", heading(mood, message.excerpt ? "" : message.providerName || ""));
-  if (message.fallback) reply.append(el("small", "", `${message.fallback} недоступен. Отвечаю локально.`));
+  if (message.semantic) reply.append(el("small", "", "Поиск по смыслу · возможное совпадение"));
+  if (message.semanticUnavailable) reply.append(el("small", "", "Смысловой поиск сейчас недоступен."));
+  if (message.limitReached) reply.append(el("small", "", "Достигнут лимит запросов. Отвечаю локально."));
+  else if (message.fallback) reply.append(el("small", "", `${message.fallback} недоступен. Отвечаю локально.`));
   if (message.excerpt) {
     reply.append(el("div", "prose", el("blockquote", "", message.text)), el("small", "", message.source));
   } else {

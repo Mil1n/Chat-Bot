@@ -1,3 +1,5 @@
+import { logout } from "./session.js";
+import { transferPanel } from "./transfer.js";
 import { $, btn, el, icon, show, closePanel, toast } from "./ui.js";
 import { providers, personas } from "./assistant.js";
 import { plugins } from "./plugins.js";
@@ -56,7 +58,7 @@ function upsert(list, value, previous) {
 const hint = (text) => el("p", "hint", text);
 const listOf = (...items) => el("div", "list", ...items);
 
-export function createPanels({ state, store, change, pickChat, upload, remember, isBusy }) {
+export function createPanels({ state, store, change, pickChat, upload, remember, isBusy, restore }) {
   const { settings } = state;
 
   function remove(collection, item, back, name) {
@@ -141,7 +143,7 @@ export function createPanels({ state, store, change, pickChat, upload, remember,
     }
     show("База знаний", [
       el("div", "row", btn("Научить", "Plus", () => factEditor(), "primary"), btn("Добавить файлы", "Upload", upload, "outline")),
-      hint("Прикрепляй PDF с текстом, TXT или MD до 12 МБ. Я буду искать по всем добавленным файлам во всех чатах."),
+      hint("Прикрепляй PDF, TXT или MD до 12 МБ. Если в PDF есть сканы, я распознаю их в браузере и предложу проверить текст."),
       el("h3", "", `Мои ответы · ${state.facts.length}`),
       state.facts.length ? facts : el("small", "", "Здесь появятся ответы, которым ты меня научишь."),
       el("h3", "", `Файлы · ${state.documents.length}`),
@@ -227,11 +229,18 @@ export function createPanels({ state, store, change, pickChat, upload, remember,
     accent.value = settings.accent;
     accent.onchange = () => { settings.accent = accent.value; change(); };
     show("Настройки", [
+      ...(store.account ? [btn("Выйти · " + store.account, "UserRound", () => isBusy() ? toast("Дождись ответа") : logout(), "outline")] : []),
+      btn("Перенос данных", "Download", () => {
+        if (isBusy()) return toast("Дождись ответа.");
+        transferPanel(state, preferences, restore);
+      }, "outline"),
       btn("Профиль и память", "UserRound", memory, "outline"),
       el("label", "", "Цвет интерфейса", accent),
       toggle("Тёмная тема", settings.theme === "dark", (value) => { settings.theme = value ? "dark" : "light"; change(); }),
       toggle("Озвучивать новые ответы", settings.speak, (value) => { settings.speak = value; change(); }),
       sharing(),
+      ...(store.semantic ? [toggle("Поиск по смыслу · E5", !!settings.semantic, (v) => { settings.semantic = v; change(); }),
+        hint("Если слова не совпали, Мило поищет похожие темы на своём сервере. Первый запрос может занять время.")] : []),
       el("h3", "row", icon("Puzzle"), "Плагины"),
       ...plugins.map((plugin) => toggle(`${plugin.example} · ${plugin.title}`, !settings.disabled.includes(plugin.command), (value) => {
         settings.disabled = settings.disabled.filter((key) => key !== plugin.command);
@@ -240,7 +249,7 @@ export function createPanels({ state, store, change, pickChat, upload, remember,
       })),
       el("h3", "", "Оценки в сохранённых чатах"),
       el("div", "row", icon("ThumbsUp"), `${count("up")}`, icon("ThumbsDown"), `${count("down")}`),
-      hint(store.mode === "SQLite" ? "Данные сохраняются на сервере в SQLite. Доступ привязан к cookie этого браузера." :
+      hint(store.account ? "Профиль хранится в SQLite и доступен после входа в аккаунт." : store.mode === "SQLite" ? "Данные сохраняются на сервере в SQLite. Доступ привязан к cookie этого браузера." :
         "Данные сохраняются в IndexedDB этого браузера. Очистка данных сайта удалит их."),
     ]);
   }

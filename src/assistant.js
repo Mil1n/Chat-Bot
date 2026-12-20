@@ -54,6 +54,31 @@ function recall(question, state) {
   }
 }
 
+async function byMeaning(local, question, request, signal) {
+  try {
+    const response = await request("api/search", {
+      method: "POST", headers: { "Content-Type": "application/json" }, signal,
+      body: JSON.stringify({ question }),
+    });
+    if (response.ok) {
+      const { hits } = await response.json();
+      const [best, second] = hits;
+      // Similarity scores are not probabilities. Only suggest a clear lead.
+      if (best?.score >= 0.83 && best.score - (second?.score || 0) >= 0.01) {
+        return {
+          text: best.text, source: best.source, excerpt: best.excerpt, personal: best.personal,
+          semantic: true, confidence: "Похожая тема · E5", subject: best.topic,
+        };
+      }
+      const choices = [...new Set(hits.filter((hit) => hit.score >= 0.81).map((hit) => hit.topic))].slice(0, 2);
+      return choices.length ? { ...local, text: "Возможно, подойдёт одна из этих тем?", choices } : local;
+    }
+  } catch (error) {
+    if (signal?.aborted) throw error;
+  }
+  return { ...local, semanticUnavailable: true };
+}
+
 export async function respond({ state, base, question, history, signal, request = fetch }) {
   const { facts, documents } = state;
   const settings = { ...state.settings };
@@ -61,10 +86,14 @@ export async function respond({ state, base, question, history, signal, request 
   if (immediate) return immediate;
   const persona = character(state);
   const library = { ...base, facts, documents };
-  const local = localReply(question, library, history, settings.debate);
+  let local = localReply(question, library, history, settings.debate);
   const provider = settings.provider;
+  if (settings.semantic && local.unknown && !local.choices && (provider === "local" || settings.share)) {
+    local = await byMeaning(local, question, request, signal);
+  }
   if (provider !== "local") {
-    const sources = settings.share ? search(local.subject || question, library).slice(0, 3) : [];
+    const sources = !settings.share ? [] : local.semantic ?
+      [{ source: local.source, answer: local.text }] : search(local.subject || question, library).slice(0, 3);
     const context = settings.share ? [profile(state).slice(0, 1200), ...sources.map((s) => `${s.source.slice(0, 120)}\n${s.answer.slice(0, 950)}`)].join("\n") : "";
     try {
       const response = await request("api/chat", {
@@ -75,6 +104,7 @@ export async function respond({ state, base, question, history, signal, request 
             .slice(-12).map(({ sender, text }) => ({ sender, text: text.slice(0, 3000) })),
         }),
       });
+      if (response.status === 429) local.limitReached = true;
       if (response.ok) {
         const data = await response.json();
         if (data.answer) {

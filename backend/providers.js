@@ -17,7 +17,7 @@ function text(value, limit) {
   return typeof value === "string" ? value.trim().slice(0, limit) : "";
 }
 
-export async function chat(payload, env, request = fetch, signal) {
+export async function chat(payload, env, request = fetch, signal, reserve) {
   const { provider = "openai", message, history = [], persona, debate, context } = payload ?? {};
   const available = models(env);
   if (!Object.hasOwn(available, provider) || !Array.isArray(history) ||
@@ -66,6 +66,7 @@ export async function chat(payload, env, request = fetch, signal) {
     read = (data) => data.message?.content;
   }
 
+  if (provider !== "ollama") reserve?.();
   const timeout = AbortSignal.timeout(45000);
   try {
     const response = await request(url, {
