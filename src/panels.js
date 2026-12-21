@@ -5,8 +5,9 @@ import { providers, personas } from "./assistant.js";
 import { plugins } from "./plugins.js";
 import { exportChat } from "./messages.js";
 import { normalize } from "./search.js";
-import { findChats } from "./conversations.js";
+import { branchLinks, branchTitle, findChats } from "./conversations.js";
 import { showDocument } from "./reader.js";
+import { versionHistory, version } from "./releases.js";
 
 function field(label, key, value = "", options = {}) {
   const { rows, placeholder = "", max = 120, focus = false, required = true } = options;
@@ -60,7 +61,7 @@ function upsert(list, value, previous) {
 const hint = (text) => el("p", "hint", text);
 const listOf = (...items) => el("div", "list", ...items);
 
-export function createPanels({ state, store, change, pickChat, upload, remember, isBusy, restore, drafts, selectFile }) {
+export function createPanels({ state, store, change, pickChat, upload, remember, isBusy, restore, drafts, selectFile, createBranch }) {
   const { settings } = state;
 
   function remove(collection, item, back, name) {
@@ -239,6 +240,7 @@ export function createPanels({ state, store, change, pickChat, upload, remember,
         transferPanel(state, preferences, restore);
       }, "outline"),
       btn("Профиль и память", "UserRound", memory, "outline"),
+      btn("История версий · " + version, "History", () => versionHistory(preferences), "outline"),
       el("label", "", "Цвет интерфейса", accent),
       toggle("Тёмная тема", settings.theme === "dark", (value) => { settings.theme = value ? "dark" : "light"; change(); }),
       toggle("Озвучивать новые ответы", settings.speak, (value) => { settings.speak = value; change(); }),
@@ -273,7 +275,7 @@ export function createPanels({ state, store, change, pickChat, upload, remember,
           const { chat } = hit;
           const snippet = hit.match && el("span", "", hit.sender === "bot" ? "Мило · " : "Вы · ",
             hit.before, el("mark", "", hit.match), hit.after);
-          results.append(menuEntry(chat.title, snippet, chat.pinned ? "Pin" : "MessageSquare",
+          results.append(menuEntry(chat.title, snippet, chat.pinned ? "Pin" : chat.parent ? "GitBranch" : "MessageSquare",
             () => pickChat(chat.id, hit)));
           next = matches.next();
         }
@@ -287,12 +289,55 @@ export function createPanels({ state, store, change, pickChat, upload, remember,
     show("Поиск чатов", [input, results]);
   }
 
+  function branchEditor(chat, index) {
+    const message = chat.messages[index];
+    const editing = message.sender === "user";
+    const title = field("Название ветки", "title", branchTitle(state.chats, chat), { focus: true, max: 90 });
+    show(editing ? "Изменить в новой ветке" : "Новая ветка", [
+      el("div", "branchPreview", el("small", "truncate", chat.title),
+        el("p", "", message.text.slice(0, 180) + (message.text.length > 180 ? "…" : ""))),
+      form([title, hint(editing
+        ? "Предыдущие сообщения останутся в новой ветке. Этот вопрос откроется как черновик. Отправь его после правки."
+        : "Скопирую переписку до этого ответа включительно. Исходный чат останется без изменений.")],
+      "Создать ветку", ({ title }) => createBranch(chat, index, title)),
+    ]);
+    title.lastChild.select();
+  }
+
+  function branches(chat) {
+    const { parent, index, children } = branchLinks(state.chats, chat);
+    const items = [];
+    if (chat.parent) {
+      items.push(el("h3", "", "Исходный чат"));
+      if (parent) {
+        const message = parent.messages[index];
+        const preview = message ? message.text.slice(0, 100) + (message.text.length > 100 ? "…" : "") :
+          "Открыть чат · исходное сообщение недоступно";
+        items.push(listOf(menuEntry(parent.title, preview, "MessageSquare",
+          () => pickChat(parent.id, index >= 0 ? { index } : undefined))));
+      } else items.push(hint("Исходный чат удалён. История этой ветки сохранилась."));
+    }
+    items.push(el("div", "branchHere", icon("GitBranch"), el("div", "wide", el("small", "", "Текущий чат"), chat.title)));
+    if (children.length) {
+      const byId = new Map(chat.messages.filter((m) => m.id).map((m) => [m.id, m]));
+      items.push(el("h3", "", "Ветки этого чата"), listOf(...children.map((child) => {
+        const start = byId.get(child.parent.messageId);
+        const detail = start ? (start.sender === "bot" ? "Мило" : "Вы") + " · " +
+          start.text.slice(0, 80) + (start.text.length > 80 ? "…" : "") : "Сообщений · " + child.messages.length;
+        return menuEntry(child.title, detail, "GitBranch", () => pickChat(child.id));
+      })));
+    }
+    show("Ветки чата", items);
+  }
+
   function chatMenu(chat) {
     if (!chat) return toast("Сначала напиши сообщение.");
     const back = () => chatMenu(chat);
     function deleteChat(clear) {
       if (isBusy()) return toast("Дождись ответа или останови генерацию.");
-      confirmRemoval(clear ? "Очистить чат?" : "Удалить чат?", chat.title, back, () => {
+      const hasChildren = state.chats.some((c) => c.parent?.chatId === chat.id);
+      const description = chat.title + (hasChildren ? "\nКопии сообщений в других ветках сохранятся." : "");
+      confirmRemoval(clear ? "Очистить чат?" : "Удалить чат?", description, back, () => {
         drafts.forget(chat.id);
         if (clear) chat.messages = [];
         else state.chats.splice(state.chats.indexOf(chat), 1);
@@ -320,5 +365,5 @@ export function createPanels({ state, store, change, pickChat, upload, remember,
   }
 
   return { models, library, personas: characters, memory, settings: preferences, chat: chatMenu, search: searchChats,
-    noteEditor, factEditor };
+    noteEditor, factEditor, branchEditor, branches };
 }

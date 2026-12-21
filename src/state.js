@@ -23,8 +23,14 @@ export function validMetadata(meta) {
     records(meta.notes, (n) => string(n.text));
 }
 
+function validParent(chat) {
+  const link = chat.parent;
+  return link == null || (validId(link.chatId) && link.chatId !== chat.id &&
+    (link.messageId === null || validId(link.messageId)));
+}
+
 export function validChanges(chats, documents) {
-  return records(chats, (c) => string(c.title) && (c.pinned == null || typeof c.pinned === "boolean") && Array.isArray(c.messages) && c.messages.every((m) =>
+  return records(chats, (c) => string(c.title) && validParent(c) && (c.pinned == null || typeof c.pinned === "boolean") && Array.isArray(c.messages) && c.messages.every((m) =>
     ["user", "bot"].includes(m?.sender) && string(m.text) &&
     (m.fileId == null || validId(m.fileId)) &&
     ["choices", "references", "matched"].every((key) => m[key] == null || strings(m[key])) &&

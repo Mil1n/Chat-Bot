@@ -27,3 +27,28 @@ jobs:
       - run: npm run test:e2e
       - if: github.event_name == 'workflow_dispatch'
         run: npm run search:install && npm run bench:search
+
+  snapshot:
+    needs: test
+    if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      contents: write
+    steps:
+      # Only this job can create refs. It never checks out or runs repository code.
+      - name: Save the first passing commit of a new version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          repo="repos/$GITHUB_REPOSITORY"
+          version=$(gh api -H 'Accept: application/vnd.github.raw+json' "$repo/contents/package.json?ref=$GITHUB_SHA" | jq -er .version)
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          branch="heads/versions/$version"
+          refs=$(gh api "$repo/git/matching-refs/$branch" --jq '.[].ref')
+          if grep -Fxq "refs/$branch" <<< "$refs"; then
+            echo "Keeping existing versions/$version"
+          else
+            gh api --method POST "$repo/git/refs" -f ref="refs/$branch" -f sha="$GITHUB_SHA" --jq .ref
+          fi

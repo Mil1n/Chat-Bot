@@ -69,7 +69,11 @@ function explain(message) {
 }
 
 export function renderMessage(message, actions) {
-  if (message.sender === "user") return el("article", "message user", message.text);
+  if (message.sender === "user") {
+    const node = el("article", "message user", message.text);
+    if (actions.fork) node.append(btn("Изменить в новой ветке", "Pencil", actions.fork, "icon editQuestion"));
+    return node;
+  }
   const mood = message.unknown ? "unsure" : message.rating === "up" ? "happy" : "";
   const reply = el("article", "message bot", heading(mood, message.excerpt ? "" : message.providerName || ""));
   if (message.semantic) reply.append(el("small", "", "Поиск по смыслу · возможное совпадение"));
@@ -126,6 +130,7 @@ export function renderMessage(message, actions) {
     if (!details.hidden) details.scrollIntoView({ block: "nearest" });
   }));
   if (actions.teach && !message.unknown) row.append(teach);
+  if (actions.fork) row.append(btn("Новая ветка", "GitBranch", actions.fork));
   reply.append(row, details);
   return reply;
 }
@@ -136,7 +141,7 @@ export function revealMessage(node, term) {
   const walker = document.createTreeWalker(content, NodeFilter.SHOW_TEXT);
   let first;
   let text;
-  while ((text = walker.nextNode())) {
+  while (term && (text = walker.nextNode())) {
     const at = fold(text.data).indexOf(term);
     if (at < 0) continue;
     first = el("mark", "", text.data.slice(at, at + term.length));

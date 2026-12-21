@@ -1,5 +1,43 @@
+import { validateState } from "./state.js";
+
 export function orderedChats(chats) {
   return [...chats.filter((c) => c.pinned), ...chats.filter((c) => !c.pinned)];
+}
+
+export function branchTitle(chats, source) {
+  const taken = new Set(chats.map((chat) => chat.title));
+  const topic = source.title.replace(/^Ветка( \d+)? · /, "").slice(0, 72);
+  let title = "Ветка · " + topic;
+  for (let n = 2; taken.has(title); n++) title = `Ветка ${n} · ${topic}`;
+  return title;
+}
+
+// Copy only the chosen prefix. Keep the question being edited out of synced history.
+export function forkChat(state, source, index, title, fileId) {
+  const target = source.messages[index];
+  if (!target) throw new Error("Выбранного сообщения больше нет в чате.");
+  const editing = target.sender === "user";
+  const question = editing ? target : source.messages[index - 1];
+  const messages = structuredClone(source.messages.slice(0, editing ? index : index + 1));
+  for (const message of messages) {
+    message.id = crypto.randomUUID();
+    delete message.rating;
+  }
+  const chat = {
+    id: crypto.randomUUID(), title, messages,
+    parent: { chatId: source.id, messageId: typeof target.id === "string" && target.id || null },
+  };
+  // Check the whole workspace before changing the current chat or its draft.
+  validateState({ ...state, active: chat.id, chats: [chat, ...state.chats] });
+  return { chat, draft: { text: editing ? target.text : "", fileId: question?.fileId || fileId || null } };
+}
+
+export function branchLinks(chats, chat) {
+  const parent = chat.parent && chats.find((c) => c.id === chat.parent.chatId);
+  const index = parent && chat.parent.messageId ?
+    parent.messages.findIndex((m) => m.id === chat.parent.messageId) : -1;
+  const children = chats.filter((c) => c.parent?.chatId === chat.id);
+  return { parent, index, children };
 }
 
 export const fold = (text) => text.toLowerCase().replaceAll("ё", "е");

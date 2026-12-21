@@ -142,6 +142,9 @@ main { display: flex; flex-direction: column; min-width: 0; flex: 1; position: r
 .dot { height: 8px; width: 8px; border-radius: 50%; background: #27b784; box-shadow: 0 0 0 4px #27b78415; }
 .bar .icon svg { width: 21px; height: 21px; }
 #chatMenu { margin-left: 2px; }
+#branches { color: var(--secondary); background: var(--soft); gap: 7px; padding: 8px 12px; }
+#branches svg { color: var(--accent); width: 18px; }
+#branches:hover { background: var(--hover); }
 main:not(.empty) :is(#welcome, #suggestions), .empty #thread { display: none; }
 .empty { overflow-y: auto; }
 #welcome { margin: auto auto 32px; text-align: center; padding-inline: 18px; }
@@ -215,7 +218,12 @@ mark { background: color-mix(in srgb, var(--accent) 25%, var(--bg)); color: var(
 .citation { color: var(--secondary); font-size: 13px; gap: 7px; padding: 7px 10px; background: var(--rail); max-width: 100%; }
 .citation svg:first-child { color: var(--accent); width: 16px; }
 .citation svg:last-child { color: var(--muted); }
-.message.user { width: fit-content; max-width: 85%; margin-left: auto; white-space: pre-wrap; background: var(--rail); padding: 11px 18px; border-radius: 21px 21px 5px 21px; }
+.message.user { position: relative; width: fit-content; max-width: 85%; margin-left: auto; white-space: pre-wrap; background: var(--rail); padding: 11px 18px; border-radius: 21px 21px 5px 21px; }
+.editQuestion { position: absolute; top: 5px; right: calc(100% + 5px); color: var(--muted); }
+.editQuestion svg { width: 16px; }
+@media (hover: hover) and (min-width: 801px) {
+  .user:not(:hover, :focus-within) .editQuestion { opacity: 0; }
+}
 .bubbleHead { font-size: 15px; font-weight: 650; gap: 6px; margin: 0 0 7px -8px; }
 .bubbleHead img { width: 49px; }
 .bubbleHead small { font-size: 12px; margin-left: 4px; }
@@ -291,6 +299,18 @@ dialog:has(.reader) { width: min(660px, 94vw); }
   scrollbar-width: thin;
 }
 .passage:focus-visible { outline: 2px solid var(--accent); }
+.branchPreview { padding: 4px 14px; border-left: 3px solid var(--accent); }
+.branchPreview small, .branchHere small { display: block; margin-bottom: 4px; }
+.branchHere { background: var(--soft); display: flex; padding: 14px; align-items: center; gap: 12px; font-weight: 600; border-radius: 12px; }
+.branchHere svg { color: var(--accent); }
+.releases { display: grid; }
+.release { display: flex; gap: 12px; padding: 15px 8px; align-items: center; text-decoration: none; color: var(--fg); border-radius: 10px; }
+.release:hover { background: var(--rail); }
+.release small { display: block; margin-top: 3px; }
+.release b { padding: 5px 8px; border-radius: 8px; background: var(--rail); font-size: 13px; font-variant-numeric: tabular-nums; }
+.release:first-child b { background: var(--soft); }
+.release svg { color: var(--muted); }
+.release:first-child svg, .release:hover svg { color: var(--accent); }
 @media (hover: none) { #history .row .icon { opacity: 1; } }
 @media (max-width: 800px) {
   #showNav { display: flex; }
@@ -299,7 +319,10 @@ dialog:has(.reader) { width: min(660px, 94vw); }
   .drawer #scrim { position: fixed; inset: 0; display: block !important; border-radius: 0; z-index: 3; }
   .drawer #scrim:hover { background: #20202044; }
   .bar { padding: 10px 14px; height: 61px; gap: 2px; }
-  #model { font-size: 14px; }
+  #model { font-size: 14px; min-width: 0; }
+  #branches { width: 34px; height: 34px; padding: 0; justify-content: center; flex-shrink: 0; }
+  #branches span { display: none; }
+  #modelLabel { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
   .compose, #chatMessages { width: calc(100% - 32px); }
   #welcome { margin-bottom: 23px; }
   #welcome p { font-size: 14px; max-width: 335px; margin: 10px auto 0; }
@@ -315,6 +338,10 @@ dialog:has(.reader) { width: min(660px, 94vw); }
   #content { padding: 18px; }
   .reader { gap: 12px; }
   .passage { padding: 13px; }
+}
+@media (max-width: 410px) {
+  #model { padding-inline: 6px; gap: 6px; }
+  .bar:has(#branches:not([hidden])) #modelLabel span { display: none; }
 }
 @media (max-height: 580px) {
   .hero, #welcome p, .notice { display: none; }

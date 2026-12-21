@@ -5,7 +5,7 @@ import { character, correction, noteRequest, providers, respond } from "./src/as
 import { readDocument, docSize, maxChars } from "./src/documents.js";
 import { createPanels } from "./src/panels.js";
 import { renderMessage, revealMessage, waiting } from "./src/messages.js";
-import { draftStorage, orderedChats } from "./src/conversations.js";
+import { draftStorage, forkChat, orderedChats } from "./src/conversations.js";
 import { showDocument } from "./src/reader.js";
 
 const input = $("#userInput");
@@ -37,7 +37,7 @@ async function start() {
   let fileId = null;
   let learning = null;
   const panels = createPanels({
-    state, store, change, pickChat, upload, remember, drafts, selectFile, isBusy: () => jobs.size > 0,
+    state, store, change, pickChat, upload, remember, drafts, selectFile, createBranch, isBusy: () => jobs.size > 0,
     restore(next) {
       Object.assign(settings, next.settings);
       Object.assign(state, next, { settings });
@@ -86,7 +86,9 @@ async function start() {
     $("#fileScope .wide").disabled = !file;
     $("#suggestions").hidden = !!fileId;
     $("#model").disabled = !!fileId;
-    $("#modelLabel").textContent = fileId || settings.provider === "local" ? "Локальный режим" : providers[settings.provider];
+    if (fileId || settings.provider === "local") {
+      $("#modelLabel").replaceChildren("Локальный", el("span", "", " режим"));
+    } else $("#modelLabel").textContent = providers[settings.provider];
     $("#personaLabel").textContent = character(state).name;
     $("#avatar").replaceChildren(settings.name ? [...settings.name][0].toUpperCase() : icon("UserRound"));
     $("#profileLabel").textContent = settings.name || store.account || "Мой профиль";
@@ -101,7 +103,7 @@ async function start() {
     if (!chats.length) history.append(el("h2", "muted", "Недавние"), el("p", "muted", "Здесь появятся твои чаты"));
     for (const chat of chats) {
       if (chat === recent) history.append(el("h2", "muted", "Недавние"));
-      const open = btn("", chat.pinned ? "Pin" : "MessageSquare", () => pickChat(chat.id));
+      const open = btn("", chat.pinned ? "Pin" : chat.parent ? "GitBranch" : "MessageSquare", () => pickChat(chat.id));
       open.title = chat.title;
       const label = el("span", "chatLabel", el("span", "truncate", chat.title));
       if (chat.id !== state.active && drafts.read(chat.id).text) label.append(el("small", "draft", "Черновик"));
@@ -110,6 +112,7 @@ async function start() {
         btn("Меню чата", "Ellipsis", () => panels.chat(chat), "icon")));
     }
     $("#chatMenu").hidden = !current();
+    $("#branches").hidden = !current()?.parent && !chats.some((c) => c.parent?.chatId === state.active);
     $("#chatMenu").title = current()?.title || "Действия с чатом";
     $("#attach").title = state.documents.length ? `База знаний · ${state.documents.length} файлов. Добавить файл` : "Добавить файл";
   }
@@ -136,7 +139,8 @@ async function start() {
   }
 
   function render(scroll = true) {
-    const messages = current()?.messages || [];
+    const chat = current();
+    const messages = chat?.messages || [];
     const busy = jobs.has(state.active);
     main.classList.toggle("empty", !messages.length && !busy);
     const nodes = messages.map((message, index) => {
@@ -145,6 +149,7 @@ async function start() {
       const question = previous?.sender === "user" && !message.receipt && previous.text;
       return renderMessage(message, {
         send, last, openCitation,
+        fork: busy ? null : () => panels.branchEditor(chat, index),
         vote: () => { save(); render(false); },
         retry: last && question ? () => send(question, { retry: true }) : null,
         teach: question && !busy ? () => learn(question) : null,
@@ -154,6 +159,22 @@ async function start() {
     $("#chatMessages").replaceChildren(...nodes);
     updateInput();
     if (scroll) thread.scrollTop = thread.scrollHeight;
+  }
+
+  function createBranch(source, index, title) {
+    let branch;
+    try {
+      branch = forkChat(state, source, index, title, fileId);
+    } catch (error) {
+      return toast(error.message);
+    }
+    state.chats.unshift(branch.chat);
+    drafts.write(branch.chat.id, branch.draft);
+    pickChat(branch.chat.id);
+    if (branch.draft.text) {
+      input.focus();
+      input.setSelectionRange(input.value.length, input.value.length);
+    }
   }
 
   function pickChat(id, hit) {
