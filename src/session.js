@@ -34,10 +34,14 @@ export function login() {
   show("Вход в Мило", [form, el("small", "", "Для доступа обратись к владельцу сервера.")]);
 }
 
-export async function logout() {
+export async function logout(drafts) {
   try {
     const result = await fetch("api/logout", { method: "POST" });
-    if (result.ok) return location.reload();
+    if (result.ok) {
+      drafts.clear();
+      location.reload();
+      return;
+    }
   } catch { /* Handled below. */ }
   toast("Не удалось выйти. Проверь подключение.");
 }

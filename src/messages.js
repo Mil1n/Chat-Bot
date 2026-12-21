@@ -9,7 +9,8 @@ import bash from "highlight.js/lib/languages/bash";
 import json from "highlight.js/lib/languages/json";
 import sql from "highlight.js/lib/languages/sql";
 import typescript from "highlight.js/lib/languages/typescript";
-import { el, btn, toast, speech } from "./ui.js";
+import { el, btn, icon, toast, speech } from "./ui.js";
+import { fold } from "./conversations.js";
 
 for (const [name, syntax] of Object.entries({ javascript, python, css, xml, bash, json, sql, typescript })) {
   hljs.registerLanguage(name, syntax);
@@ -76,10 +77,20 @@ export function renderMessage(message, actions) {
   if (message.limitReached) reply.append(el("small", "", "Достигнут лимит запросов. Отвечаю локально."));
   else if (message.fallback) reply.append(el("small", "", `${message.fallback} недоступен. Отвечаю локально.`));
   if (message.excerpt) {
-    reply.append(el("div", "prose", el("blockquote", "", message.text)), el("small", "", message.source));
+    reply.append(el("div", "prose", el("blockquote", "", message.text)));
+    if (!message.citations?.length) reply.append(el("small", "", message.source));
   } else {
     try { reply.append(markdown(message.text)); }
     catch { reply.append(el("div", "prose", message.text)); }
+  }
+  if (message.citations?.length) {
+    const sources = el("div", "citations");
+    for (const citation of message.citations) {
+      const open = btn(citation.label, "FileText", () => actions.openCitation(citation, message.matched || []), "citation");
+      open.append(icon("ChevronRight", 15));
+      sources.append(open);
+    }
+    reply.append(sources);
   }
   if (message.choices?.length && actions.last) {
     reply.append(el("div", "choices", ...message.choices.map((q) => btn(q, "", () => actions.send(q)))));
@@ -117,6 +128,25 @@ export function renderMessage(message, actions) {
   if (actions.teach && !message.unknown) row.append(teach);
   reply.append(row, details);
   return reply;
+}
+
+export function revealMessage(node, term) {
+  if (!node) return;
+  const content = node.querySelector(".prose") || node;
+  const walker = document.createTreeWalker(content, NodeFilter.SHOW_TEXT);
+  let first;
+  let text;
+  while ((text = walker.nextNode())) {
+    const at = fold(text.data).indexOf(term);
+    if (at < 0) continue;
+    first = el("mark", "", text.data.slice(at, at + term.length));
+    text.replaceWith(text.data.slice(0, at), first, text.data.slice(at + term.length));
+    break;
+  }
+  node.tabIndex = -1;
+  node.classList.add("found");
+  node.focus({ preventScroll: true });
+  (first || node).scrollIntoView({ block: "center" });
 }
 
 export function exportChat(chat) {

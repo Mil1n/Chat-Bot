@@ -1,6 +1,6 @@
 import {
   createElement, PanelLeft, Plus, Search, BookOpen, Brain, Smile, Settings,
-  Sun, Moon, Ellipsis, ChevronDown, ChevronLeft, Paperclip, Mic, ArrowUp,
+  Sun, Moon, Ellipsis, ChevronDown, ChevronLeft, ChevronRight, Paperclip, Mic, ArrowUp, Pin, PinOff,
   Sparkles, GraduationCap, FileText, MessagesSquare, Cpu, MessageSquare, Pencil,
   Trash2, Download, Eraser, X, Upload, Copy, RotateCw, Volume2, ThumbsUp, ThumbsDown,
   Check, Info, Puzzle, UserRound, Database, Square, Terminal, Loader, BookOpenText,
@@ -8,7 +8,7 @@ import {
 
 const icons = {
   PanelLeft, Plus, Search, BookOpen, Brain, Smile, Settings, Sun, Moon, Ellipsis,
-  ChevronDown, ChevronLeft, Paperclip, Mic, ArrowUp, Sparkles, GraduationCap,
+  ChevronDown, ChevronLeft, ChevronRight, Paperclip, Mic, ArrowUp, Pin, PinOff, Sparkles, GraduationCap,
   FileText, MessagesSquare, Cpu, MessageSquare, Pencil, Trash2, Download, Eraser,
   X, Upload, Copy, RotateCw, Volume2, ThumbsUp, ThumbsDown, Check, Info, Puzzle,
   UserRound, Database, Square, Terminal, Loader, BookOpenText,

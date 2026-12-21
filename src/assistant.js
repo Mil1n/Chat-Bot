@@ -1,4 +1,4 @@
-import { localReply, normalize, search } from "./search.js";
+import { citations, localReply, normalize, search } from "./search.js";
 import { runPlugin } from "./plugins.js";
 
 export const providers = { local: "Локальный", openai: "OpenAI", gemini: "Gemini", ollama: "Ollama" };
@@ -67,11 +67,15 @@ async function byMeaning(local, question, request, signal) {
       if (best?.score >= 0.83 && best.score - (second?.score || 0) >= 0.01) {
         return {
           text: best.text, source: best.source, excerpt: best.excerpt, personal: best.personal,
-          semantic: true, confidence: "Похожая тема · E5", subject: best.topic,
+          semantic: true, citations: citations([best]), confidence: "Похожая тема · E5", subject: best.topic,
         };
       }
-      const choices = [...new Set(hits.filter((hit) => hit.score >= 0.81).map((hit) => hit.topic))].slice(0, 2);
-      return choices.length ? { ...local, text: "Возможно, подойдёт одна из этих тем?", choices } : local;
+      const options = hits.filter((hit) => hit.score >= 0.81).slice(0, 3);
+      const choices = [...new Set(options.filter((hit) => !hit.citation).map((hit) => hit.topic))].slice(0, 2);
+      return options.length ? {
+        text: "Возможно, подойдёт один из этих вариантов?", source: "Поиск по смыслу · E5",
+        choices, citations: citations(options), personal: options.some((hit) => hit.personal),
+      } : local;
     }
   } catch (error) {
     if (signal?.aborted) throw error;
@@ -79,8 +83,14 @@ async function byMeaning(local, question, request, signal) {
   return { ...local, semanticUnavailable: true };
 }
 
-export async function respond({ state, base, question, history, signal, request = fetch }) {
+export async function respond({ state, base, question, history, signal, fileId, request = fetch }) {
   const { facts, documents } = state;
+  if (fileId) {
+    const file = documents.find((doc) => doc.id === fileId);
+    if (!file) return { text: "Файл больше не доступен.", source: "Поиск по файлу" };
+    const library = { fileId, documents: [file], facts: [], faq: [], opinions: [], knowledge: [] };
+    return localReply(question, library, history);
+  }
   const settings = { ...state.settings };
   const immediate = runPlugin(question, settings.disabled) || recall(question, state);
   if (immediate) return immediate;
@@ -111,6 +121,7 @@ export async function respond({ state, base, question, history, signal, request 
           return {
             text: data.answer, source: `${providers[provider]} · ${data.model}`,
             references: sources.map((s) => s.source), personal: settings.share,
+            citations: local.semantic ? local.citations : citations(sources),
           };
         }
       }

@@ -5,6 +5,8 @@ import { providers, personas } from "./assistant.js";
 import { plugins } from "./plugins.js";
 import { exportChat } from "./messages.js";
 import { normalize } from "./search.js";
+import { findChats } from "./conversations.js";
+import { showDocument } from "./reader.js";
 
 function field(label, key, value = "", options = {}) {
   const { rows, placeholder = "", max = 120, focus = false, required = true } = options;
@@ -58,7 +60,7 @@ function upsert(list, value, previous) {
 const hint = (text) => el("p", "hint", text);
 const listOf = (...items) => el("div", "list", ...items);
 
-export function createPanels({ state, store, change, pickChat, upload, remember, isBusy, restore }) {
+export function createPanels({ state, store, change, pickChat, upload, remember, isBusy, restore, drafts, selectFile }) {
   const { settings } = state;
 
   function remove(collection, item, back, name) {
@@ -138,7 +140,9 @@ export function createPanels({ state, store, change, pickChat, upload, remember,
     }
     const files = listOf();
     for (const item of state.documents) {
-      files.append(el("div", "item", el("div", "", item.title, el("small", "", `Фрагментов — ${item.parts.length}`)),
+      files.append(el("div", "item",
+        menuEntry(item.title, `Фрагментов — ${item.parts.length}`, "FileText",
+          () => showDocument(item, { back: library, ask: selectFile })),
         tools(state.documents, item, library, null, item.title)));
     }
     show("База знаний", [
@@ -229,7 +233,7 @@ export function createPanels({ state, store, change, pickChat, upload, remember,
     accent.value = settings.accent;
     accent.onchange = () => { settings.accent = accent.value; change(); };
     show("Настройки", [
-      ...(store.account ? [btn("Выйти · " + store.account, "UserRound", () => isBusy() ? toast("Дождись ответа") : logout(), "outline")] : []),
+      ...(store.account ? [btn("Выйти · " + store.account, "UserRound", () => isBusy() ? toast("Дождись ответа") : logout(drafts), "outline")] : []),
       btn("Перенос данных", "Download", () => {
         if (isBusy()) return toast("Дождись ответа.");
         transferPanel(state, preferences, restore);
@@ -258,14 +262,24 @@ export function createPanels({ state, store, change, pickChat, upload, remember,
     const input = field("Название или текст сообщения", "query", "", { focus: true, required: false });
     const results = listOf();
     const search = () => {
-      const term = input.lastChild.value.toLowerCase();
+      const matches = findChats(state.chats, input.lastChild.value);
       results.replaceChildren();
-      for (const chat of state.chats) {
-        const found = term && chat.messages.find((m) => m.text.toLowerCase().includes(term));
-        if (chat.title.toLowerCase().includes(term) || found) {
-          results.append(menuEntry(chat.title, found?.text?.slice(0, 100), "MessageSquare", () => pickChat(chat.id)));
+      const more = btn("Показать ещё", "ChevronDown", appendPage);
+      let next = matches.next();
+      function appendPage() {
+        more.remove();
+        for (let count = 0; count < 30 && !next.done; count++) {
+          const hit = next.value;
+          const { chat } = hit;
+          const snippet = hit.match && el("span", "", hit.sender === "bot" ? "Мило · " : "Вы · ",
+            hit.before, el("mark", "", hit.match), hit.after);
+          results.append(menuEntry(chat.title, snippet, chat.pinned ? "Pin" : "MessageSquare",
+            () => pickChat(chat.id, hit)));
+          next = matches.next();
         }
+        if (!next.done) results.append(more);
       }
+      appendPage();
       if (!results.childElementCount) results.append(el("small", "", "Диалоги не найдены"));
     };
     input.oninput = search;
@@ -279,6 +293,7 @@ export function createPanels({ state, store, change, pickChat, upload, remember,
     function deleteChat(clear) {
       if (isBusy()) return toast("Дождись ответа или останови генерацию.");
       confirmRemoval(clear ? "Очистить чат?" : "Удалить чат?", chat.title, back, () => {
+        drafts.forget(chat.id);
         if (clear) chat.messages = [];
         else state.chats.splice(state.chats.indexOf(chat), 1);
         pickChat(!clear && state.active === chat.id ? null : state.active);
@@ -286,6 +301,11 @@ export function createPanels({ state, store, change, pickChat, upload, remember,
     }
     show("Действия с чатом", [
       el("p", "", chat.title),
+      btn(chat.pinned ? "Открепить чат" : "Закрепить чат", chat.pinned ? "PinOff" : "Pin", () => {
+        chat.pinned = !chat.pinned;
+        change();
+        closePanel();
+      }),
       btn("Переименовать", "Pencil", () => show("Переименовать чат", [
         form([field("Название", "title", chat.title, { max: 90, focus: true })], "Сохранить", ({ title }) => {
           chat.title = title;

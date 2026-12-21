@@ -24,9 +24,12 @@ export function validMetadata(meta) {
 }
 
 export function validChanges(chats, documents) {
-  return records(chats, (c) => string(c.title) && Array.isArray(c.messages) && c.messages.every((m) =>
+  return records(chats, (c) => string(c.title) && (c.pinned == null || typeof c.pinned === "boolean") && Array.isArray(c.messages) && c.messages.every((m) =>
     ["user", "bot"].includes(m?.sender) && string(m.text) &&
+    (m.fileId == null || validId(m.fileId)) &&
     ["choices", "references", "matched"].every((key) => m[key] == null || strings(m[key])) &&
+    (m.citations == null || (Array.isArray(m.citations) && m.citations.length <= 5 && m.citations.every((item) =>
+      validId(item?.fileId) && Number.isSafeInteger(item.index) && item.index >= 0 && string(item.label)))) &&
     [m.subject, m.source, m.providerName].every((v) => v == null || string(v))
   )) && records(documents, (d) => string(d.title) && Array.isArray(d.parts) && d.parts.every((part) =>
     string(part?.text) && (part.page === null || Number.isSafeInteger(part.page))));

@@ -4,9 +4,9 @@ export function normalize(value) {
 
 const aliases = new Map();
 for (const group of [
-  "цена цены цену цене ценник стоимость стоит стоить стоят почем расценки платить заплатить платный бесплатный обойдется обойдутся дорогой прайс",
+  "цена цены цену цене ценам ценах ценник стоимость стоимости подписка подписку подписки стоит стоить стоят почем расценки платить заплатить платный бесплатный обойдется обойдутся дорогой прайс",
   "умеешь умеет умеете возможности способен можешь функционал",
-  "история историю истории переписку переписка диалоги сообщения чаты чат беседы разговоры разговоров переписки диалогов",
+  "история историю истории переписку переписка диалог диалоги сообщения чаты чат чата чате беседа беседы беседу беседах разговоры разговоров переписки диалогов",
   "старый старые старых прошлые предыдущие недавние",
   "запоминаешь память памяти запоминать запоминание",
   "обучение обучения обучению учиться учеба учебу уроки учить",
@@ -18,6 +18,9 @@ for (const group of [
   "документы документ документа файлы файл файла документах файлах",
   "создал создатель автор разработал написал придумал",
   "поддержка поддержкой поддержку саппорт",
+  "ошибка ошибки ошибке неполадка неполадках неисправность сбой сбое баг баге поломка поломке проблема проблеме",
+  "браузер браузере браузерах chrome хром хроме firefox safari",
+  "источник источники источника первоисточник цитата цитаты цитату",
   "технологии технологиях технологиями стек стеке",
   "мнение думаешь считаешь думаете скажешь взгляд позиция",
   "спор поспорь возрази дискуссия поспорим",
@@ -28,10 +31,10 @@ for (const group of [
 
 const stop = new Set(("а и или я ты он мы вы его она ее с у в во по за об о для на из от до под про " +
   "как чем зачем почему что чей кто где какой какая какие сколько когда это есть ли мне меня тебе тебя мой " +
-  "моя твой твоя можно будет бы то бот бота мило пожалуйста расскажи подскажи дай привет найди найти посмотреть здравствуй " +
+  "моя твой твоя можно будет бы то бот бота мило вас пожалуйста расскажи подскажи дай привет найди найти посмотреть куда здравствуй " +
   "добрый день утро вечер покажи хочешь хочу узнать еще давай ну так свое твое").split(" "));
 
-function canonical(word) {
+export function canonical(word) {
   return aliases.get(word) ?? word.replace(/^([а-я]{5,}?)(иями|ами|ях|ов|ах|ая|ой|ом|ые|ый|ую|ия|а|у|е|ы|и|я)$/u, "$1");
 }
 
@@ -40,6 +43,8 @@ const intents = [
   ["цена", /во что .*встанет|нужна ли подписка|за деньги|сколько с меня|без оплаты/],
   ["история", /где (мы )?остановились|о чем мы (говорили|общались)|вернуться к (беседе|диалогу)/],
   ["умеешь", /чем (ты )?(полезен|поможешь)|что (с тобой|здесь) (можно )?делать/],
+  ["научить", /(?:добавить|сохранить|исправить|изменить|дать) (?:свой |собственный |правильный )?ответ|(?:обучить|научить|объяснить) (?:бота|боту|мило|тебе) .*(?:отвечать|ответ)/],
+  ["поддержка", /(?:сообщить|написать|нашел|нашла|нашли|чинить|пожаловаться).*?(?:ошиб|неполад|полом|сбо|проблем|баг)|не работает сайт/],
   ["старт", /с чего (мне )?(лучше )?начинать|что делать в первую очередь/],
   ["технологии", /на чем (ты )?(написан|работаешь)|из чего (ты )?состоишь/],
 ];
@@ -47,6 +52,10 @@ const intents = [
 function terms(input) {
   return [...new Set(normalize(input).split(" ").filter((w) => w && !stop.has(w)).map(canonical))];
 }
+
+// A price word alone doesn't mean the user is asking about Milo.
+const pricing = new Set(terms("нужна нужно нужен требуется здесь сейчас использование пользоваться пользование сервис приложение " +
+  "столько вообще деньги без встанет тариф модель платная версия бесплатно каждый месяц"));
 
 // One insertion, deletion, substitution or adjacent transposition.
 function similar(a, b) {
@@ -70,9 +79,8 @@ export function search(question, library, opinion = false) {
   const query = terms(question).filter((t) => t !== "мнение" && t !== "спор").slice(0, 20);
   const normalized = normalize(question);
   const hits = [];
-  for (const [intent, pattern] of intents) {
-    if (pattern.test(normalized) && !query.includes(intent)) query.push(intent);
-  }
+  const phrases = intents.filter(([, pattern]) => pattern.test(normalized)).map(([intent]) => intent);
+  for (const intent of phrases) if (!query.includes(intent)) query.push(intent);
   function match(entry, words, boost, exact = false) {
     let score = exact ? 100 : 0;
     const matched = [];
@@ -83,7 +91,13 @@ export function search(question, library, opinion = false) {
         matched.push(term);
       }
     }
-    if (score) hits.push({ ...entry, matched, score: score + boost, exact, coverage: matched.length / (query.length || 1) });
+    if (score) {
+      // Prefer a concrete topic over an introductory verb, e.g. «Можешь запомнить…».
+      const generic = matched.length === 1 && query.length > 1 && ["умеешь", "старт"].includes(matched[0]);
+      const phrase = matched.some((term) => phrases.includes(term));
+      const priority = phrase ? 0.25 : generic ? -0.2 : 0;
+      hits.push({ ...entry, matched, score: score + boost + priority, exact, phrase, coverage: matched.length / (query.length || 1) });
+    }
   }
   if (opinion) {
     for (const item of library.opinions) {
@@ -107,11 +121,28 @@ export function search(question, library, opinion = false) {
       const ref = part.page ? `стр. ${part.page}` : `фрагмент ${i + 1}`;
       match({
         topic: file.title, source: `${file.title} · ${ref}`,
-        answer: part.text, excerpt: true, personal: true,
+        answer: part.text, excerpt: true, personal: true, citation: { fileId: file.id, index: i },
       }, index(part), 0.14, i === 0 && normalized === normalize(file.title));
     }
   }
   return hits.sort((a, b) => b.score - a.score);
+}
+
+export function citations(hits) {
+  const files = hits.filter((hit) => hit.citation);
+  return files.map((hit) => {
+    const duplicates = files.filter((other) => other.source === hit.source);
+    const suffix = duplicates.length > 1 ? " · №" + (duplicates.indexOf(hit) + 1) : "";
+    return { ...hit.citation, label: hit.source + suffix };
+  });
+}
+
+function excerpt(hit, subject) {
+  return {
+    text: hit.answer, excerpt: true, personal: true, source: hit.source, subject,
+    matched: hit.matched, confidence: hit.exact ? "Название файла" : "Фрагмент документа",
+    citations: citations([hit]),
+  };
 }
 
 const followup = /^(а )?(еще|дальше|продолжай|расскажи подробнее|подробнее|как|как именно|и что дальше|что еще|почему|объясни|поясни|давай подробнее|как это сделать|расскажи об этом|расскажи о нем|об этом|что это значит)$/;
@@ -125,7 +156,8 @@ const unknown = {
 export function localReply(question, library, history = [], debate = false) {
   const normalized = normalize(question);
   const prior = history.findLast((m) => m.sender === "bot");
-  const continuation = prior?.subject && followup.test(normalized);
+  const continuation = prior?.subject && followup.test(normalized) &&
+    (!library.fileId || prior.citations?.[0]?.fileId === library.fileId);
   const subject = continuation ? prior.subject : question;
   const tokens = terms(subject);
   const argue = debate || tokens.includes("спор") || normalized.includes("не согласен");
@@ -133,6 +165,19 @@ export function localReply(question, library, history = [], debate = false) {
   const hits = search(subject, library, opinion);
   const best = hits[0];
   const local = { source: "Диалог", confidence: "Точное совпадение" };
+  if (continuation && prior.excerpt && prior.citations?.length) {
+    const { fileId, index } = prior.citations[0];
+    const related = hits.filter((hit) => hit.citation?.fileId === fileId);
+    const position = related.findIndex((hit) => hit.citation.index === index);
+    if (position >= 0 && related[position + 1]) return excerpt(related[position + 1], subject);
+    return { text: "Других совпадений по этому вопросу в файле нет. Попробуй другую формулировку.", source: "Поиск по файлу" };
+  }
+  if (library.fileId) {
+    return best ? excerpt(best, subject) : {
+      text: "В выбранном файле не нашёл ответа. Попробуй другие слова или сними ограничение по файлу.",
+      source: "Поиск по файлу",
+    };
+  }
   if (!best?.exact) {
     if (hello.test(normalized)) return { ...local, text: "Привет! Чем займёмся сегодня?" };
     if (bye.test(normalized)) return { ...local, text: "До встречи! Диалог останется в истории." };
@@ -145,31 +190,42 @@ export function localReply(question, library, history = [], debate = false) {
     if (opinion) return { text: "Что обсудим?", choices: ["Мнение про JavaScript", "Мнение про обучение", "Мнение про ИИ"], source: "Уточнение" };
     return { ...unknown };
   }
+  if (best.excerpt) {
+    const files = new Map();
+    for (const hit of hits) {
+      if (hit.score !== best.score) break;
+      if (hit.citation && !files.has(hit.citation.fileId)) files.set(hit.citation.fileId, hit);
+    }
+    if (files.size > 1) {
+      const options = [...files.values()].slice(0, 5);
+      return {
+        text: "Нашёл совпадения в нескольких файлах. Открой нужный фрагмент.",
+        source: "Поиск по документам", matched: [...new Set(options.flatMap((hit) => hit.matched))],
+        personal: true, citations: citations(options),
+      };
+    }
+    return excerpt(best, subject);
+  }
   const tied = hits.filter((h) => h.score === best.score && h.topic !== best.topic);
   if (!best.exact && tied.length) {
     const choices = [...new Set([best, ...tied].map((h) => h.topic))].slice(0, 3);
     return { text: "Нашёл несколько подходящих тем. Какая тебе нужна?", choices, source: "Уточнение" };
   }
-  if (!best.exact && !best.personal && best.coverage < 1 / 3 && !opinion) {
+  if (best.source === "faq.json / цена" && tokens.some((t) => !best.matched.includes(t) && !pricing.has(t))) {
+    return { text: "Я знаю стоимость самого Мило. Тебя интересует она?", choices: ["Цена Мило"], source: "Уточнение" };
+  }
+  if (!best.exact && !best.personal && !best.phrase && best.coverage < 1 / 3 && !opinion) {
     return { text: "Не уверен, что правильно понял вопрос. Ты об этом?", choices: [best.topic], source: "Уточнение", unknown: true };
   }
   let text = best.answer;
-  let source = best.source;
   if (continuation) {
-    const next = hits.find((h) => h.topic === best.topic && h.source !== prior.source && h.excerpt);
-    if (best.detail) text = best.detail;
-    else if (next) {
-      text = next.answer;
-      source = next.source;
-    } else {
-      text = `По теме «${best.topic}» у меня пока только один ответ. Что именно хочешь уточнить?`;
-    }
+    text = best.detail || `По теме «${best.topic}» у меня пока только один ответ. Что именно хочешь уточнить?`;
   }
-  if (argue && !best.excerpt) {
+  if (argue) {
     text += "\n\n**Другой взгляд.** " + (best.counter || "Какой пример мог бы опровергнуть этот вывод? Давай проверим его вместе.");
   }
   return {
-    text, source, subject, matched: best.matched, excerpt: best.excerpt, personal: best.personal,
+    text, source: best.source, subject, matched: best.matched, personal: best.personal,
     confidence: best.exact ? "Точное совпадение" : best.score >= 1.7 ? "Высокая" : "Частичное совпадение",
   };
 }

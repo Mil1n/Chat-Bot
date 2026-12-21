@@ -20,7 +20,7 @@ function* passages(state) {
   for (const d of state?.documents ?? []) {
     for (const [i, part] of d.parts.entries()) {
       const ref = part.page ? "стр. " + part.page : "фрагмент " + (i + 1);
-      yield { topic: d.title, source: d.title + " · " + ref, text: part.text, personal: true, excerpt: true };
+      yield { topic: d.title, source: d.title + " · " + ref, text: part.text, personal: true, excerpt: true, citation: { fileId: d.id, index: i } };
     }
   }
 }

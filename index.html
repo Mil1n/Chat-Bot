@@ -28,7 +28,6 @@
       <button data-panel="memory" data-icon="Brain">Память</button>
       <button data-panel="personas" data-icon="Smile">Персонажи</button>
     </nav>
-    <h2 class="muted">Недавние</h2>
     <div id="history"></div>
     <footer>
       <button data-panel="settings" id="settings"><span id="avatar"></span>
@@ -60,6 +59,10 @@
     <div class="compose">
       <div id="warning" role="alert" hidden></div>
       <form id="chatForm">
+        <div id="fileScope" hidden>
+          <button type="button" class="wide" data-icon="FileText"><span class="truncate"></span></button>
+          <button type="button" class="icon" title="Снять ограничение по файлу" data-icon="X"></button>
+        </div>
         <div id="context" hidden>
           <span class="truncate"></span>
           <button type="button" class="icon" title="Отменить обучение" data-icon="X"></button>

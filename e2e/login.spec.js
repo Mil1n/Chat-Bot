@@ -32,9 +32,12 @@ test("вход, выход и восстановление чата в ново�
       }
       await expect(page.locator(".prose")).toContainText("История доступна");
       await page.waitForLoadState("networkidle");
+      await page.locator("#userInput").fill("Личный черновик");
+      expect(await page.evaluate(() => JSON.stringify(sessionStorage))).toContain("Личный черновик");
       await page.locator("#settings").click();
       await page.getByRole("button", { name: "Выйти · reader" }).click();
       await expect(page.getByLabel("Логин")).toBeVisible();
+      expect(await page.evaluate(() => JSON.stringify(sessionStorage))).not.toContain("Личный черновик");
       await expect(page.locator(".message")).toHaveCount(0);
       await page.close();
     }

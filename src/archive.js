@@ -36,6 +36,18 @@ function label(item) {
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 const identity = (item) => label(item).toLowerCase().trim();
 
+function linkDocuments(chat, ids) {
+  if (!ids.size) return chat;
+  const copy = structuredClone(chat);
+  for (const message of copy.messages) {
+    if (ids.has(message.fileId)) message.fileId = ids.get(message.fileId);
+    for (const ref of message.citations || []) {
+      if (ids.has(ref.fileId)) ref.fileId = ids.get(ref.fileId);
+    }
+  }
+  return copy;
+}
+
 // Match chats by ID only. Two different conversations can share a title.
 export function planImport(current, incoming) {
   const conflicts = [];
@@ -46,14 +58,22 @@ export function planImport(current, incoming) {
   if (applyProfile && profile.some((key) => current.settings[key])) {
     conflicts.push({ key: "profile", title: "Имя, интересы и предпочтения" });
   }
-  for (const key of Object.keys(categories)) {
+  // Resolve previously uploaded copies before comparing the chats that cite them.
+  const fileIds = new Map();
+  const reserved = new Set(incoming.documents.map((doc) => doc.id));
+  for (const key of ["documents", ...Object.keys(categories).filter((key) => key !== "documents")]) {
     const byId = new Map(current[key].map((item) => [item.id, item]));
     const byName = new Map(current[key].map((item) => [identity(item), item]));
-    for (const item of incoming[key]) {
-      const match = byId.get(item.id) || (key !== "chats" && byName.get(identity(item)));
+    for (const record of incoming[key]) {
+      const item = key === "chats" ? linkDocuments(record, fileIds) : record;
+      const named = key !== "chats" && byName.get(identity(item));
+      const match = byId.get(item.id) || (key === "documents" && reserved.has(named?.id) ? null : named);
+      if (key === "documents" && match) reserved.add(match.id);
       if (!match) additions.push({ key, item });
-      else if (same(match, { ...item, id: match.id })) skipped.push(item);
-      else conflicts.push({ key, item, match, title: categories[key] + " · " + label(item).slice(0, 100) });
+      else if (same(match, { ...item, id: match.id })) {
+        skipped.push(item);
+        if (key === "documents" && match.id !== item.id) fileIds.set(item.id, match.id);
+      } else conflicts.push({ key, item, match, title: categories[key] + " · " + label(item).slice(0, 100) });
     }
   }
   return {
@@ -76,7 +96,8 @@ export function planImport(current, incoming) {
       conflicts.forEach(({ key, match, item }, index) => {
         if (key === "profile" || !approved.has(index)) return;
         const position = result[key].findIndex((v) => v.id === match.id);
-        result[key][position] = { ...item, id: match.id };
+        // A different file with the same name must not inherit the old file's links.
+        result[key][position] = key === "documents" ? item : { ...item, id: match.id };
       });
       if (!result.active && result.chats.some((c) => c.id === incoming.active)) result.active = incoming.active;
       validateState(result);
