@@ -154,12 +154,20 @@ export function revealMessage(node, term) {
   (first || node).scrollIntoView({ block: "center" });
 }
 
-export function exportChat(chat) {
+export function exportChat(chat, format = "md") {
+  if (format === "txt") {
+    const text = chat.messages.map((m) => `${m.sender === "user" ? "Вы" : "Мило"}${m.source ? " · " + m.source : ""}\n${m.text}`).join("\n\n---\n\n");
+    return saveTranscript(chat.title, `\uFEFF${chat.title}\n\n${text}\n`, "txt", "text/plain;charset=utf-8");
+  }
   const text = chat.messages.map((m) =>
     `**${m.sender === "user" ? "Вы" : "Мило"}**\n\n${m.text}${m.source ? "\n\n_" + m.source + "_" : ""}`).join("\n\n---\n\n");
-  const file = new Blob([`# ${chat.title}\n\n${text}\n`], { type: "text/markdown" });
+  saveTranscript(chat.title, `# ${chat.title}\n\n${text}\n`, "md", "text/markdown");
+}
+
+function saveTranscript(title, text, extension, type) {
+  const file = new Blob([text], { type });
   const a = el("a");
-  a.download = chat.title.replace(/[^\p{L}\d _-]/gu, "").trim() + ".md";
+  a.download = (title.replace(/[^\p{L}\d _-]/gu, "").trim().slice(0, 100) || "Milo-chat") + "." + extension;
   a.href = URL.createObjectURL(file);
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 5000);

@@ -358,7 +358,9 @@ export function createPanels({ state, store, change, pickChat, upload, remember,
           closePanel();
         }),
       ], back)),
+      hint(`Сообщений: ${chat.messages.length} · Вопросов: ${chat.messages.filter(m => m.sender === "user").length} · Ответов: ${chat.messages.filter(m => m.sender === "bot").length}`),
       btn("Экспорт в Markdown", "Download", () => { exportChat(chat); closePanel(); }),
+      btn("Экспорт обычного текста (TXT)", "Download", () => { exportChat(chat, "txt"); closePanel(); }),
       btn("Очистить историю", "Eraser", () => deleteChat(true)),
       btn("Удалить чат", "Trash2", () => deleteChat(false), "danger"),
     ]);
