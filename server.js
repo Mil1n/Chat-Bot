@@ -7,6 +7,7 @@ import { ApiError, chat, models } from "./backend/providers.js";
 import { accounts } from "./backend/accounts.js";
 import { semanticSearch } from "./backend/search.js";
 import { openStore } from "./backend/store.js";
+import { researchCapabilities, createResearchLimiter, runResearch } from "./backend/intelligence-research.js";
 
 const mime = {
   ".html": "text/html", ".css": "text/css", ".js": "text/javascript", ".mjs": "text/javascript",
@@ -42,6 +43,7 @@ export function createApp({ env = process.env, request } = {}) {
   const store = openStore(filename);
   const auth = accounts(store.db, env);
   const semantic = semanticSearch(env);
+  const limitResearch = createResearchLimiter();
   const server = createServer(async (req, res) => {
     res.setHeader("X-Content-Type-Options", "nosniff");
     res.setHeader("Content-Security-Policy", "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; connect-src 'self' blob:; worker-src 'self' blob:; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'");
@@ -69,6 +71,7 @@ export function createApp({ env = process.env, request } = {}) {
           if (!user.cloud) available.openai = available.gemini = null;
           return json(res, 200, {
             ...store.read(id, res), models: available, account: user.name, semantic: semantic.available,
+            research: { ...researchCapabilities(env), web: user.cloud && researchCapabilities(env).web }, usage: auth.usage(user),
           });
         }
         if (path === "/api/state" && ["PUT", "PATCH"].includes(req.method)) {
@@ -83,9 +86,21 @@ export function createApp({ env = process.env, request } = {}) {
           const state = store.read(id, res).state;
           return json(res, 200, { hits: await semantic.run(question, state, controller.signal) });
         }
+        if (path === "/api/research" && req.method === "POST") {
+          const data = await body(req, 4096);
+          const state = store.read(id, res).state;
+          if (!state?.settings?.research || state.settings.disabled?.includes(data.tool)) {
+            throw new ApiError(403, "Включи внешние инструменты в настройках.");
+          }
+          if (data.tool === "web" && !user.cloud) throw new ApiError(403, "Нет доступа к платному поиску.");
+          limitResearch(id || "personal");
+          const result = await runResearch(data, env, request || fetch, controller.signal, () => auth.reserve(user));
+          return json(res, 200, { ...result, usage: auth.usage(user) });
+        }
         if (path === "/api/chat" && req.method === "POST") {
           const data = await body(req, 256 * 1024);
-          return json(res, 200, await chat(data, env, request, controller.signal, () => auth.reserve(user)));
+          const answer = await chat(data, env, request, controller.signal, () => auth.reserve(user));
+          return json(res, 200, { ...answer, usage: auth.usage(user) });
         }
         throw new ApiError(404, "Метод не найден.");
       }

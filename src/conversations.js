@@ -1,4 +1,5 @@
 import { validateState } from "./state.js";
+import { workspaceId } from "./workspaces.js";
 
 export function orderedChats(chats) {
   return [...chats.filter((c) => c.pinned), ...chats.filter((c) => !c.pinned)];
@@ -17,6 +18,7 @@ export function forkChat(state, source, index, title, fileId) {
   const target = source.messages[index];
   if (!target) throw new Error("Выбранного сообщения больше нет в чате.");
   const editing = target.sender === "user";
+  if (editing && target.personal && !target.fileId) throw new Error("Проверенный личный фрагмент нельзя повторно отправить через ветку.");
   const question = editing ? target : source.messages[index - 1];
   const messages = structuredClone(source.messages.slice(0, editing ? index : index + 1));
   for (const message of messages) {
@@ -24,7 +26,7 @@ export function forkChat(state, source, index, title, fileId) {
     delete message.rating;
   }
   const chat = {
-    id: crypto.randomUUID(), title, messages,
+    id: crypto.randomUUID(), title, messages, workspace: workspaceId(source.workspace),
     parent: { chatId: source.id, messageId: typeof target.id === "string" && target.id || null },
   };
   // Check the whole workspace before changing the current chat or its draft.

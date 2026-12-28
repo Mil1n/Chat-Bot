@@ -86,6 +86,17 @@ export function accounts(db, env) {
       if (!user) throw new ApiError(401, "Войди в аккаунт.");
       return user;
     },
+    // Counts requests reserved today, not successful replies or money. The
+    // server-wide ceiling can stop a shared instance earlier; never expose
+    // other account holders' usage totals.
+    usage(user) {
+      const day = new Date().toISOString().slice(0, 10);
+      if (!user?.cloud) return { day, allowed: false, requests: 0, limit: 0, remaining: 0 };
+      const owner = user.name ? user.workspace : "personal";
+      const requests = used.get(day, owner)?.requests || 0;
+      const limit = user.name ? Math.min(maxUser, maxDaily) : maxDaily;
+      return { day, allowed: true, requests, limit, remaining: Math.max(0, limit - requests) };
+    },
     reserve(user) {
       if (!user.cloud) throw new ApiError(403, "Нет доступа к облачным моделям.");
       const day = new Date().toISOString().slice(0, 10);

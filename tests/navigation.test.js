@@ -86,13 +86,17 @@ test("file-only mode stays local even with model sharing, semantic search or a d
   assert.equal(calls, 0);
 });
 
-test("E5 suggestions and model references preserve only the documents used", async () => {
+test("E5 retains local citations but models do not receive documents without explicit excerpt approval", async () => {
   const state = initialState(null);
   state.settings.semantic = true;
   const hit = { text: "Север", source: "Тур.pdf · стр. 2", topic: "Тур.pdf", excerpt: true,
     citation: { fileId: "north", index: 1 }, score: .88, personal: true };
   const hits = [hit];
-  const request = async (path) => Response.json(path === "api/search" ? { hits } : { answer: "Да", model: "test" });
+  const calls = [];
+  const request = async (path, init) => {
+    calls.push({ path, payload: JSON.parse(init.body) });
+    return Response.json(path === "api/search" ? { hits } : { answer: "Да", model: "test" });
+  };
   const options = { state, base, history: [], question: "Неизвестный термин", request };
   assert.equal((await respond(options)).citations[0].index, 1);
   hits.push({ topic: "старт", score: .879 });
@@ -105,8 +109,36 @@ test("E5 suggestions and model references preserve only the documents used", asy
   assert.deepEqual((await ask()).citations, []);
   state.settings.share = true;
   const shared = await ask();
-  assert.equal(shared.citations[0].index, 2);
-  assert.equal(shared.citations.length, shared.references.length);
+  assert.deepEqual(shared.citations, []);
+  assert.ok(shared.references.every((source) => !source.includes("Тур.pdf")));
+  assert.ok(!JSON.stringify(calls.at(-1).payload).includes("Тур.pdf"));
+  assert.ok(!JSON.stringify(calls.at(-1).payload).includes("Зимнее расписание Север"));
+
+  // Even a high-scoring E5 document result is local evidence, not a model source.
+  hits.pop();
+  const semanticCloud = await respond(options);
+  assert.equal(semanticCloud.source, "OpenAI · test");
+  assert.deepEqual(semanticCloud.citations, []);
+  assert.ok(semanticCloud.references.every((source) => !source.includes("Тур.pdf")));
+  assert.ok(!JSON.stringify(calls.at(-1).payload).includes("Тур.pdf"));
+  assert.ok(!JSON.stringify(calls.at(-1).payload).includes("Север"));
+
+  // A manually reviewed excerpt may be sent as message text, but no other
+  // document, profile information, old private message or recent history follows it.
+  state.notes.push({ id: "private-note", text: "Личная заметка с секретным контекстом" });
+  const explicit = "Что сказано?\n\nВыбранный фрагмент:\nЗимнее расписание Север";
+  const prior = [{ sender: "user", provider: "openai", text: "Старая реплика" },
+    { sender: "bot", provider: "openai", personal: true, text: "Другой частный фрагмент" }];
+  const before = calls.length;
+  const approved = await respond({ ...options, question: explicit, history: prior, explicitSnippet: true });
+  assert.equal(calls.length, before + 1);
+  assert.equal(calls.at(-1).path, "api/chat");
+  const sent = calls.at(-1).payload;
+  assert.equal(sent.message, explicit);
+  assert.equal(sent.context, "");
+  assert.deepEqual(sent.history, []);
+  assert.deepEqual(approved.citations, []);
+  assert.deepEqual(approved.references, []);
 });
 
 test("pins preserve recency in both groups, message search returns specific positions with context", () => {

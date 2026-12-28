@@ -1,4 +1,6 @@
 import { maxChars, docSize } from "./documents.js";
+import { validMemoryMetadata } from "./intelligence-memory.js";
+import { validWorkspace } from "./workspaces.js";
 
 const string = (s) => typeof s === "string";
 const validId = (id) => string(id) && id.length > 0 && id.length <= 120;
@@ -16,11 +18,13 @@ export function validMetadata(meta) {
     ["local", "openai", "gemini", "ollama"].includes(s.provider) &&
     ["dark", "light"].includes(s.theme) && ["orange", "violet", "mint", "ocean"].includes(s.accent) &&
     [s.share, s.debate, s.speak].every((v) => typeof v === "boolean") && strings(s.disabled) &&
+    [s.autoRoute, s.longContext, s.research, s.verifyAnswers].every((v) => v == null || typeof v === "boolean") &&
+    (s.workspace == null || validWorkspace(s.workspace)) &&
     ids(meta.chatIds) && ids(meta.documentIds) &&
     (meta.active === null || meta.chatIds.includes(meta.active)) &&
     records(meta.facts, (f) => string(f.question) && string(f.answer) && strings(f.keywords)) &&
     records(meta.personas, (p) => [p.name, p.instruction, p.intro].every(string)) &&
-    records(meta.notes, (n) => string(n.text));
+    records(meta.notes, (n) => string(n.text) && validMemoryMetadata(n));
 }
 
 function validParent(chat) {
@@ -30,7 +34,7 @@ function validParent(chat) {
 }
 
 export function validChanges(chats, documents) {
-  return records(chats, (c) => string(c.title) && validParent(c) && (c.pinned == null || typeof c.pinned === "boolean") && Array.isArray(c.messages) && c.messages.every((m) =>
+  return records(chats, (c) => string(c.title) && validParent(c) && (c.workspace == null || validWorkspace(c.workspace)) && (c.pinned == null || typeof c.pinned === "boolean") && Array.isArray(c.messages) && c.messages.every((m) =>
     ["user", "bot"].includes(m?.sender) && string(m.text) &&
     (m.fileId == null || validId(m.fileId)) &&
     ["choices", "references", "matched"].every((key) => m[key] == null || strings(m[key])) &&

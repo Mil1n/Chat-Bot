@@ -8,6 +8,9 @@ import { normalize, search } from "./search.js";
 import { branchLinks, branchTitle, findChats } from "./conversations.js";
 import { showDocument } from "./reader.js";
 import { versionHistory, version } from "./releases.js";
+import { memoryCategories, memoryNote, memoryProposal, findMemories, forgetCandidates, inferMemoryCategory } from "./intelligence-memory.js";
+import { researchCommands } from "./intelligence-research.js";
+import { workspaces, workspaceId, workspaceName, workspaceChats } from "./workspaces.js";
 
 function field(label, key, value = "", options = {}) {
   const { rows, placeholder = "", max = 120, focus = false, required = true } = options;
@@ -61,7 +64,7 @@ function upsert(list, value, previous) {
 const hint = (text) => el("p", "hint", text);
 const listOf = (...items) => el("div", "list", ...items);
 
-export function createPanels({ state, store, change, pickChat, upload, remember, isBusy, restore, drafts, selectFile, createBranch, askSnippet }) {
+export function createPanels({ state, store, change, pickChat, upload, remember, isBusy, restore, drafts, selectFile, createBranch, askSnippet, selectWorkspace, prepareQuestion }) {
   const { settings } = state;
 
   function remove(collection, item, back, name) {
@@ -98,8 +101,17 @@ export function createPanels({ state, store, change, pickChat, upload, remember,
     show("Модель", [
       rows,
       hint("Выбранная модель получает новые сообщения, последние реплики этого чата в том же режиме и инструкции персонажа. Для облачных моделей возможна оплата по тарифу провайдера."),
+      autoRouting(),
       sharing(),
+      hint("В режиме Авто локальный ответ не расходует запрос, сложный вопрос отправляется только выбранной модели. История и память защищены настройками доступа."),
     ]);
+  }
+
+  function autoRouting() {
+    return toggle("Авто · локальный ответ или выбранная модель", settings.autoRoute === true, (v) => {
+      settings.autoRoute = v;
+      change();
+    });
   }
 
   function sharing() {
@@ -204,37 +216,145 @@ export function createPanels({ state, store, change, pickChat, upload, remember,
   }
 
   function noteEditor(item = {}, question) {
+    const category = el("select");
+    category.name = "category";
+    for (const name of memoryCategories) category.add(new Option(name, name));
+    category.value = item.category || inferMemoryCategory(item.text || "");
+    function finish(target, data) {
+      const updated = memoryNote(data.text, { previous: target, category: data.category, tags: data.tags.split(",") });
+      upsert(state.notes, updated, target);
+      change();
+      if (question) {
+        closePanel();
+        remember(question, "Запомнил! Факт можно изменить или удалить в разделе «Память».");
+      } else memory();
+    }
+    function confirmProposal(data) {
+      const proposal = memoryProposal(state.notes, data.text, { previous: item, category: data.category, tags: data.tags.split(",") });
+      if (proposal.kind === "duplicate") {
+        toast("Такая заметка уже есть.");
+        if (question) { closePanel(); remember(question, "Этот факт уже есть в памяти."); }
+        else memory();
+        return;
+      }
+      if (!item.id && proposal.kind === "conflict") {
+        show("Возможно, факт изменился", [
+          hint("Найден похожий факт. Выбери, какой оставить. Ничего пока не изменено."),
+          el("p", "branchHere", data.text),
+          ...proposal.matches.map(old => el("div", "item",
+            el("div", "wide", old.text, el("small", "", old.category || "Без категории")),
+            btn("Заменить этим фактом", "Check", () => finish(old, data), "outline"))),
+          btn("Сохранить отдельно", "Plus", () => finish({}, data), "primary"),
+        ], () => noteEditor({ ...item, ...data, tags: data.tags.split(",") }, question));
+        return;
+      }
+      finish(item, data);
+    }
     show("Запомнить факт", [
       form([
         field("Заметка о тебе", "text", item.text, { rows: 3, max: 6000, focus: true, placeholder: "Я учу испанский" }),
-        hint("Факт останется в памяти и после удаления чата. Ты сможешь исправить или удалить его здесь."),
-      ], "Запомнить", ({ text }) => {
-        upsert(state.notes, { text }, item);
-        change();
-        if (question) {
-          closePanel();
-          remember(question, "Запомнил! Факт можно изменить в разделе «Память».");
-        } else memory();
-      }),
+        el("label", "", "Категория", category),
+        field("Метки через запятую", "tags", item.tags?.join(", ") || "", { required: false, max: 240 }),
+        hint("Факт сохранится только после подтверждения. Не записывай пароли и ключи в заметки."),
+      ], "Запомнить", confirmProposal),
     ], question ? null : memory);
   }
 
+  function forgetMemory(query, question) {
+    const candidates = forgetCandidates(state.notes, query);
+    if (!candidates.length) return remember(question, "Не нашёл подходящий факт. Ничего не удалено.");
+    show("Что забыть?", [
+      hint("Выбери конкретную запись. Удаление из памяти не удаляет старые сообщения в чатах."),
+      ...candidates.map(item => el("div", "item", el("p", "wide", item.text),
+        btn("Удалить", "Trash2", () => confirmRemoval("Забыть этот факт?", item.text, () => forgetMemory(query, question), () => {
+          state.notes.splice(state.notes.indexOf(item), 1); change(); closePanel();
+          remember(question, "Удалил выбранный факт из памяти.");
+        }), "danger outline"))),
+    ]);
+  }
+
   function memory() {
+    const results = listOf();
+    const searchBox = field("Поиск по памяти", "memoryQuery", "", { required:false, max:200 });
+    const category = el("select");
+    category.add(new Option("Все категории", ""));
+    for (const name of memoryCategories) category.add(new Option(name, name));
+    function paintMemory() {
+      const q = searchBox.lastChild.value;
+      const all = !q.trim() && !category.value ? state.notes : findMemories(state.notes, q, { category: category.value || undefined, limit: 20 });
+      results.replaceChildren(...all.map(item => el("div", "item",
+        el("div", "wide", el("p", "", item.text),
+          el("small", "", (item.category || inferMemoryCategory(item.text)) + " · " + (item.updatedAt?.slice(0,10) || "без даты") +
+            (item.tags?.length ? " · " + item.tags.join(", ") : ""))),
+        tools(state.notes, item, memory, () => noteEditor(item), item.text))));
+      if (!all.length) results.append(hint("Подходящих заметок нет."));
+    }
+    searchBox.oninput = category.onchange = paintMemory;
     show("Память", [
       form([
         field("Как тебя зовут?", "name", settings.name, { required: false, max: 36 }),
         field("Интересы", "interests", settings.interests, { required: false, max: 250, placeholder: "Кино, Python, путешествия" }),
         field("Предпочтения", "preferences", settings.preferences, { required: false, rows: 2, max: 400, placeholder: "Люблю примеры и короткие списки" }),
       ], "Сохранить профиль", (values) => {
-        Object.assign(settings, values);
-        change();
-        closePanel();
-        toast("Профиль сохранён");
+        Object.assign(settings, values); change(); closePanel(); toast("Профиль сохранён");
       }),
-      el("div", "row", el("h3", "", "Заметки"), btn("Добавить", "Plus", () => noteEditor(), "push outline")),
-      ...state.notes.map((item) => el("div", "item", el("p", "", item.text),
-        tools(state.notes, item, memory, () => noteEditor(item), item.text))),
-      hint("Попробуй написать «Запомни, что я учу испанский», а затем спросить в другом чате «Что ты обо мне помнишь?»"),
+      el("div", "row", el("h3", "", "Заметки · " + state.notes.length), btn("Добавить", "Plus", () => noteEditor(), "push outline")),
+      searchBox, el("label", "", "Категория", category), results,
+      hint("«Запомни, что я учу испанский», «Найди в памяти испанский» или «Забудь испанский». Мило не меняет память без подтверждения."),
+    ]);
+    paintMemory();
+  }
+
+  function chooseWorkspacePanel(chat) {
+    show("Рабочие пространства", [
+      hint("Отдельные списки чатов. Память и база знаний принадлежат общему профилю; это не отдельные аккаунты."),
+      listOf(...workspaces.map(w => menuEntry(w.name, w.detail + " · " + workspaceChats(state.chats,w.id).length + " чатов", w.icon,
+        () => selectWorkspace(w.id), workspaceId(settings.workspace) === w.id))),
+      ...(chat ? [el("h3", "", "Текущий чат"), ...workspaces.map(w => btn("Перенести в «" + w.name + "»", w.icon, () => {
+        chat.workspace = w.id; change(); pickChat(chat.id); toast("Чат перенесён");
+      }, "outline"))] : []),
+    ]);
+  }
+
+  function intelligence() {
+    const usage = store.usage;
+    const available = store.research || {};
+    const configured = Object.values(available).some(Boolean);
+    const externalToggle = toggle("Разрешить явно вызванные сетевые инструменты", settings.research === true, v => {
+      settings.research = v; change(); intelligence();
+    });
+    externalToggle.querySelector("input").disabled = !configured;
+    const summary = el("div", "intelligenceSummary",
+      el("div", "intelligenceMetric", el("small", "", "Модель"), el("strong", "", (settings.autoRoute ? "Авто · " : "") + providers[settings.provider])),
+      el("div", "intelligenceMetric", el("small", "", "Облачных запросов сегодня"), el("strong", "", usage ? usage.requests + " / " + usage.limit : "—")),
+      el("div", "intelligenceMetric", el("small", "", "Локальных заметок"), el("strong", "", String(state.notes.length))));
+    const toolRows = researchCommands.map(t => {
+      const enabled = available[t.command] === true;
+      const box = toggle(t.title + (enabled ? " · доступно" : " · сервер не настроен"), !settings.disabled.includes(t.command), v => {
+        settings.disabled = settings.disabled.filter(k=>k!==t.command);
+        if (!v) settings.disabled.push(t.command);
+        change(); intelligence();
+      });
+      box.querySelector("input").disabled = !enabled || !settings.research;
+      const launch = btn(t.example,"ArrowUpRight",()=>prepareQuestion(t.example),"outline");
+      launch.disabled = !enabled || !settings.research || settings.disabled.includes(t.command);
+      return el("div", "intelligenceTool", box, launch);
+    });
+    show("Milo Intelligence", [
+      el("div", "intelligenceHead", icon("Sparkles",26), el("div","wide",el("h3","","Интеллектуальное ядро"),el("small","","Локальные инструменты · память · исследования"))),
+      summary, btn("Выбрать модель", "Cpu", models, "outline"), autoRouting(),
+      toggle("Длинный контекст · релевантные ранние реплики", settings.longContext === true, v => { settings.longContext=v;change(); }),
+      toggle("Самопроверка ответа · инструкция модели", settings.verifyAnswers !== false, v => { settings.verifyAnswers=v;change(); }),
+      sharing(),
+      hint("Длинный контекст использует только допустимые завершённые реплики той же модели в этом чате. Лимит сервера может быть исчерпан раньше личного. Сумма денег не оценивается без тарифа."),
+      el("h3", "row", icon("BookOpen"), "Локальный анализ документов"),
+      hint("Тексты остаются локальными. Фрагменты и страницы подтверждают выводы; недостающие данные не придумываются."),
+      el("div","intelligenceActions",...["/research сроки","/compare стоимость","/report итоги","/table цены"].map(q=>btn(q,"FileText",()=>prepareQuestion(q),"outline"))),
+      el("h3", "row", icon("Puzzle"), "Инструменты"),
+      el("div","intelligenceActions",...["/calc (128 + 64) * 2","/convert 68 °F в °C","/percent 30 от 120","/plan Подготовить релиз; Проверить тесты"].map(q=>btn(q,"Terminal",()=>prepareQuestion(q),"outline"))),
+      el("h3", "row", icon("Search"), "Публичное исследование"),
+      externalToggle, hint(configured ? "Только явно введённая команда передаётся серверному источнику. История, память и документы не отправляются." : "В MIL1N OS без серверной части доступны локальные инструменты. Настрой MILO_RESEARCH и при необходимости ключ Brave на своём сервере."),
+      ...toolRows, btn("Рабочие пространства", "MessageSquare", ()=>chooseWorkspacePanel(), "outline")
     ]);
   }
 
@@ -287,6 +407,7 @@ export function createPanels({ state, store, change, pickChat, upload, remember,
         transferPanel(state, preferences, restore);
       }, "outline"),
       btn("Профиль и память", "UserRound", memory, "outline"),
+      btn("Milo Intelligence", "Brain", intelligence, "outline"),
       btn("История версий · " + version, "History", () => versionHistory(preferences), "outline"),
       el("label", "", "Цвет интерфейса", accent),
       toggle("Тёмная тема", settings.theme === "dark", (value) => { settings.theme = value ? "dark" : "light"; change(); }),
@@ -393,6 +514,7 @@ export function createPanels({ state, store, change, pickChat, upload, remember,
     }
     show("Действия с чатом", [
       el("p", "", chat.title),
+      btn("Рабочее пространство · " + workspaceName(chat.workspace), "MessagesSquare", () => chooseWorkspacePanel(chat), "outline"),
       btn(chat.pinned ? "Открепить чат" : "Закрепить чат", chat.pinned ? "PinOff" : "Pin", () => {
         chat.pinned = !chat.pinned;
         change();
@@ -414,5 +536,5 @@ export function createPanels({ state, store, change, pickChat, upload, remember,
   }
 
   return { models, library, personas: characters, memory, settings: preferences, chat: chatMenu, search: searchChats,
-    noteEditor, factEditor, branchEditor, branches };
+    noteEditor, forgetMemory, factEditor, branchEditor, branches, intelligence, workspaces: chooseWorkspacePanel };
 }

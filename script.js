@@ -1,12 +1,16 @@
 import { login } from "./src/session.js";
 import { $, btn, el, icon, initUI, closePanel, speech, toast, voiceInput } from "./src/ui.js";
 import { initialState, connect, trackChanges } from "./src/storage.js";
-import { character, correction, noteRequest, providers, respond } from "./src/assistant.js";
+import { character, correction, providers, respond } from "./src/assistant.js";
 import { readDocument, docSize, maxChars } from "./src/documents.js";
 import { createPanels } from "./src/panels.js";
 import { renderMessage, revealMessage, waiting } from "./src/messages.js";
 import { draftStorage, forkChat, orderedChats } from "./src/conversations.js";
 import { showDocument } from "./src/reader.js";
+import { memoryIntent } from "./src/intelligence-memory.js";
+import { parseResearchCommand } from "./src/intelligence-research.js";
+import { parseDocumentIntent } from "./src/intelligence-documents.js";
+import { workspaceId, workspaceChats, workspaceName } from "./src/workspaces.js";
 
 const input = $("#userInput");
 const form = $("#chatForm");
@@ -30,6 +34,7 @@ async function start() {
   const { settings } = state;
   if (!store.models[settings.provider]) settings.provider = "local";
   if (!store.semantic) settings.semantic = false;
+  settings.workspace = workspaceId(state.active ? state.chats.find(c => c.id === state.active)?.workspace : settings.workspace);
   const save = trackChanges(store, state, report);
   const current = () => state.chats.find((c) => c.id === state.active);
   const jobs = new Map();
@@ -37,7 +42,7 @@ async function start() {
   let fileId = null;
   let learning = null;
   const panels = createPanels({
-    state, store, change, pickChat, upload, remember, drafts, selectFile, createBranch, askSnippet, isBusy: () => jobs.size > 0,
+    state, store, change, pickChat, upload, remember, drafts, selectFile, createBranch, askSnippet, selectWorkspace, prepareQuestion, isBusy: () => jobs.size > 0,
     restore(next) {
       Object.assign(settings, next.settings);
       Object.assign(state, next, { settings });
@@ -51,15 +56,28 @@ async function start() {
     save();
   }
 
+  function draftKey() { return state.active || (workspaceId(settings.workspace) === "general" ? null : "workspace:" + settings.workspace); }
+
   function saveDraft() {
-    drafts.write(state.active, { text: input.value, fileId, learning });
+    drafts.write(draftKey(), { text: input.value, fileId, learning });
   }
 
   function restoreDraft() {
-    const draft = drafts.read(state.active);
+    const draft = drafts.read(draftKey());
     input.value = draft.text || "";
     learning = draft.learning || null;
     fileId = draft.fileId || null;
+  }
+
+  function prepareQuestion(question) {
+    closePanel();
+    input.value = question;
+    saveDraft(); updateInput(); input.focus();
+  }
+
+  function selectWorkspace(id) {
+    settings.workspace = workspaceId(id);
+    pickChat(null);
   }
 
   function selectFile(id) {
@@ -88,7 +106,8 @@ async function start() {
     $("#model").disabled = !!fileId;
     if (fileId || settings.provider === "local") {
       $("#modelLabel").replaceChildren("Локальный", el("span", "", " режим"));
-    } else $("#modelLabel").textContent = providers[settings.provider];
+    } else $("#modelLabel").textContent = (settings.autoRoute ? "Авто · " : "") + providers[settings.provider];
+    $("#workspaceLabel").textContent = workspaceName(settings.workspace);
     $("#personaLabel").textContent = character(state).name;
     $("#avatar").replaceChildren(settings.name ? [...settings.name][0].toUpperCase() : icon("UserRound"));
     $("#profileLabel").textContent = settings.name || store.account || "Мой профиль";
@@ -97,7 +116,7 @@ async function start() {
     document.title = (current()?.title || "Персональный помощник") + " · Milo";
     const history = $("#history");
     history.replaceChildren();
-    const chats = orderedChats(state.chats);
+    const chats = orderedChats(workspaceChats(state.chats, settings.workspace));
     if (chats[0]?.pinned) history.append(el("h2", "muted", "Закреплённые"));
     const recent = chats.find((chat) => !chat.pinned);
     if (!chats.length) history.append(el("h2", "muted", "Недавние"), el("p", "muted", "Здесь появятся твои чаты"));
@@ -149,7 +168,7 @@ async function start() {
       const question = previous?.sender === "user" && !message.receipt && previous.text;
       return renderMessage(message, {
         send, last, openCitation,
-        fork: busy ? null : () => panels.branchEditor(chat, index),
+        fork: busy || (message.sender === "user" && message.personal && !message.fileId) ? null : () => panels.branchEditor(chat, index),
         vote: () => { save(); render(false); },
         retry: last && question && (!previous.personal || previous.fileId) ? () => send(question, { retry: true }) : null,
         teach: question && !busy ? () => learn(question) : null,
@@ -182,6 +201,7 @@ async function start() {
     document.body.classList.remove("drawer");
     window.speechSynthesis?.cancel();
     state.active = id;
+    if (id) settings.workspace = workspaceId(state.chats.find(c => c.id === id)?.workspace);
     restoreDraft();
     change();
     render();
@@ -192,8 +212,8 @@ async function start() {
   function ensureChat(question) {
     let chat = current();
     if (!chat) {
-      chat = { id: crypto.randomUUID(), title: question.replace(/\s+/g, " ").slice(0, 52), messages: [] };
-      drafts.forget(null);
+      chat = { id: crypto.randomUUID(), title: question.replace(/\s+/g, " ").slice(0, 52), messages: [], workspace: workspaceId(settings.workspace) };
+      drafts.forget(draftKey());
       state.active = chat.id;
     }
     state.chats = [chat, ...state.chats.filter((c) => c !== chat)];
@@ -225,15 +245,18 @@ async function start() {
     }
     fileId = null;
     learning = null;
-    send(question + "\n\nВыбранный фрагмент:\n" + snippet, { explicitSnippet: true });
+    send(question + "\n\nВыбранный фрагмент:\n" + snippet, { explicitSnippet: true, approvedProvider: provider });
   }
 
-  async function send(text, { retry = false, submitted = false, skipCorrection = false, explicitSnippet = false } = {}) {
+  async function send(text, { retry = false, submitted = false, skipCorrection = false, explicitSnippet = false, approvedProvider } = {}) {
     const question = text.trim();
     if (!question || jobs.has(state.active)) return;
     // Retrying a file question must never send it to a model after the filter is closed.
     const scope = fileId || (retry && current()?.messages.at(-2)?.fileId);
-    const lesson = learning ? { question: learning, answer: question } : !scope && correction(question, current()?.messages);
+    const memory = submitted && !scope && !explicitSnippet && memoryIntent(question);
+    if (memory?.action === "remember") return panels.noteEditor({ text: memory.text }, question);
+    if (memory?.action === "forget") return panels.forgetMemory(memory.text, question);
+    const lesson = !memory && learning ? { question: learning, answer: question } : !memory && !scope && correction(question, current()?.messages);
     if (submitted && !skipCorrection && lesson) {
       panels.factEditor(lesson, (prompt, answer) => {
         remember(answer, `Запомнил! Теперь я знаю, как ответить на вопрос «${prompt}».`);
@@ -243,14 +266,14 @@ async function start() {
       });
       return;
     }
-    const note = submitted && !scope && noteRequest(question);
-    if (note) return panels.noteEditor({ text: note }, question);
     const chat = ensureChat(question);
-    const provider = scope ? "local" : settings.provider;
+    const provider = scope ? "local" : approvedProvider || settings.provider;
     const history = retry ? chat.messages.slice(0, -2) : chat.messages.slice();
     const controller = new AbortController();
     jobs.set(chat.id, controller);
-    const outgoing = message("user", question, scope ? { provider, fileId: scope, personal: true } : { provider, ...(explicitSnippet ? {personal:true} : {}) });
+    const localPersonal = !explicitSnippet && (memoryIntent(question) || parseResearchCommand(question) || parseDocumentIntent(question));
+    const outgoing = message("user", question, scope ? { provider, fileId: scope, personal: true } :
+      { provider: localPersonal ? "local" : provider, ...(localPersonal ? {personal:true} : {}), ...(explicitSnippet ? {personal:true,explicitSnippet:true} : {}) });
     if (!retry) {
       if (submitted) input.value = "";
       saveDraft();
@@ -259,13 +282,18 @@ async function start() {
     }
     render();
     try {
-      const answer = await respond({ state, base, question, history, fileId: scope, signal: controller.signal, explicitSnippet });
+      const replyState = explicitSnippet ? {...state, settings: {...settings, provider}} : state;
+      const answer = await respond({ state: replyState, base, question, history, fileId: scope,
+        signal: controller.signal, explicitSnippet, available: store.models, usage: store.usage, research: store.research || {} });
+      if (answer.usage) store.usage = answer.usage;
+      delete answer.usage;
       if (controller.signal.aborted) return;
       if (retry) chat.messages.splice(-2, 2, outgoing);
-      const usedModel = provider !== "local" && !answer.fallback && !question.startsWith("/") && answer.source !== "Память";
-      if (!usedModel) outgoing.provider = "local";
+      const usedModel = !!answer.providerUsed;
+      outgoing.provider = answer.providerUsed || "local";
+      if (answer.personal && !answer.providerUsed && answer.citations?.length) outgoing.personal = true;
       chat.messages.push(message("bot", answer.text, {
-        ...answer, ...(explicitSnippet ? {personal:true} : {}), provider: outgoing.provider, providerName: usedModel ? providers[provider] : "Локально",
+        ...answer, ...(explicitSnippet ? {personal:true} : {}), provider: outgoing.provider, providerName: usedModel ? providers[answer.providerUsed] : "Локально",
       }));
       if (settings.speak && state.active === chat.id) {
         window.speechSynthesis?.cancel();

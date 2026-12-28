@@ -22,7 +22,7 @@ export function initialState(storage) {
       name: old("userProfile", {}).name || "", interests: "", preferences: "",
       theme: old("theme", "light"), accent: "orange", debate: old("debate", false),
       persona: selected === "custom" && !custom ? "friendly" : selected,
-      provider: "local", disabled: [], share: false, speak: false,
+      provider: "local", disabled: [], share: false, speak: false, autoRoute: false, longContext: false, research: false, verifyAnswers: true, workspace: "general",
     },
     personas: custom ? [{ id: "custom", name: "Свой", instruction: custom, intro: "" }] : [],
     facts: old("customFaq", []).map((f) => ({
@@ -67,10 +67,10 @@ export async function connect() {
   }
   if (response.status === 401) return null;
   if (!response.ok) throw new Error("Сервер не смог загрузить данные.");
-  let { state, version, models, account, semantic } = await response.json();
+  let { state, version, models, account, semantic, research, usage } = await response.json();
   let previous = state && changes(state).snapshot;
   return {
-    state, models, account, semantic, mode: "SQLite",
+    state, models, account, semantic, research: research || {}, usage, mode: "SQLite",
     async write(value) {
       const { snapshot, patch } = changes(value, previous || undefined);
       if (!Object.keys(patch).length) return;

@@ -56,12 +56,21 @@ export function waiting() {
   return el("article", "message bot waiting", heading("thinking", "Печатаю ответ…"));
 }
 
+const routeLabels = {
+  manual: "Выбранная модель", "local-selected": "Локальный режим", "local-command": "Локальная команда",
+  "file-only": "Только выбранный файл", privacy: "Локально для личных данных", sensitive: "Похожий на секрет текст оставлен локально",
+  "local-match": "Найден локальный ответ", unavailable: "Модель недоступна", permission: "Нет доступа к модели",
+  limit: "Лимит облачных запросов", "model-needed": "Авто · требуется выбранная модель", "approved-excerpt": "Явно выбранный фрагмент",
+};
 function explain(message) {
   const parts = [
     `Источник ответа — ${message.source || "Прежний диалог"}`,
     message.confidence && `Уверенность — ${message.confidence}`,
     message.matched?.length && `Совпадения с учётом синонимов — ${message.matched.join(", ")}`,
     message.references?.length && `Передано модели — ${message.references.join(", ")}`,
+    message.routeReason && routeLabels[message.routeReason] && "Маршрут — " + routeLabels[message.routeReason],
+    message.longContextCount > 0 && "Ранние релевантные пары — " + message.longContextCount,
+    message.tokenUsage && ["inputTokens","outputTokens","totalTokens"].map((k,i)=>Number.isSafeInteger(message.tokenUsage[k]) ? ["Входные токены","Выходные токены","Всего токенов"][i] + " — " + message.tokenUsage[k] : "").filter(Boolean).join("\n"),
   ];
   const node = el("div", "explain", parts.filter(Boolean).join("\n"));
   node.hidden = true;

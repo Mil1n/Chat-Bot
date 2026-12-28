@@ -1,0 +1,83 @@
+import { test, expect } from "@playwright/test";
+const click = (p,name)=>p.getByRole("button",{name,exact:true}).last().click();
+const ask=async(p,text)=>{await p.locator("#userInput").fill(text);await p.locator("#send").click();};
+const reply=p=>p.locator(".message.bot .prose").last();
+const load=async p=>{await p.goto("/");await expect(p.locator("body")).toHaveAttribute("data-theme",/light|dark/);};
+
+test("memory categories, explicit conflict resolution, search and confirmed removal",async({page})=>{
+  page.on("pageerror",error=>{throw error});
+  await load(page);
+  await ask(page,"Запомни, что я живу в Пензе");
+  await page.locator("[name=category]").selectOption("Личное");
+  await page.locator("[name=tags]").fill("город, дом");
+  await click(page,"Запомнить");
+  await expect(reply(page)).toContainText("Запомнил");
+  await ask(page,"Запомни, что я живу в Москве");
+  await click(page,"Запомнить");
+  await expect(page.locator("#panelTitle")).toHaveText("Возможно, факт изменился");
+  await expect(page.locator("#content")).toContainText("живу в Пензе");
+  await click(page,"Заменить этим фактом");
+  await ask(page,"/memory Москве");
+  await expect(reply(page)).toContainText("живу в Москве");
+  await expect(reply(page)).not.toContainText("живу в Пензе");
+  await ask(page,"Забудь, что я живу в Москве");
+  await expect(page.locator("#panelTitle")).toHaveText("Что забыть?");
+  await click(page,"Удалить");
+  await expect(page.locator("#panelTitle")).toHaveText("Забыть этот факт?");
+  await click(page,"Удалить");
+  await expect(reply(page)).toContainText("Удалил");
+  await ask(page,"/memory Москве");
+  await expect(reply(page)).toContainText("Подходящих заметок нет");
+});
+test("workspaces preserve separate chat lists, local document report and mobile panel",async({page})=>{
+  page.on("pageerror",error=>{throw error});
+  await load(page);
+  await ask(page,"/calc (2 + 3) * 4");await expect(reply(page)).toContainText("20");
+  await page.locator('[data-panel="workspaces"]').click();
+  await page.getByRole("button",{name:/Разработка.*Код/}).click();
+  await expect(page.locator("#workspaceLabel")).toHaveText("Разработка");
+  await expect(page.locator("#history .row")).toHaveCount(0);
+  for(const [name,text] of [["offer-a.txt","Стоимость доставки: 500 рублей."],["offer-b.txt","Стоимость доставки: 850 рублей."]]){
+    await page.locator("#knowledgeUpload").setInputFiles({name,mimeType:"text/plain",buffer:Buffer.from(text)});
+    await expect(page.locator("#toast")).toContainText(name+" добавлен");
+  }
+  await ask(page,"/compare стоимость доставки");
+  await expect(reply(page)).toContainText("500");await expect(reply(page)).toContainText("850");
+  await expect(page.locator(".message.bot").last().locator(".citations button")).toHaveCount(2);
+  await page.waitForLoadState("networkidle");await page.reload();await expect(page.locator("#workspaceLabel")).toHaveText("Разработка");
+  await expect(reply(page)).toContainText("850");
+  await page.locator('[data-panel="workspaces"]').click();
+  await page.getByRole("button",{name:/Общие.*Свободный/}).click();
+  await expect(page.locator("#history .row")).toHaveCount(1);
+  await page.setViewportSize({width:390,height:844});await page.locator("#showNav").click();await click(page,"Milo Intelligence");
+  await expect(page.locator("#panelTitle")).toHaveText("Milo Intelligence");
+  await expect(page.getByText("Локальный анализ документов",{exact:true})).toBeVisible();
+  expect(await page.locator("#panel").evaluate(e=>e.scrollWidth<=e.clientWidth+1)).toBe(true);
+});
+test("selected auto model and research require opt-in and leave personal context out of payloads",async({page})=>{
+  page.on("pageerror",error=>{throw error});
+  const sent=[];
+  await page.route("**/api/state",async route=>{
+    if(route.request().method()!=="GET")return route.continue();
+    const response=await route.fetch(), data=await response.json();
+    data.models={openai:"fixture",gemini:"other",ollama:null};data.research={github:true,web:true,weather:true,currency:true};
+    data.usage={day:"2026-12-28",allowed:true,requests:0,limit:10,remaining:10};
+    await route.fulfill({response,json:data});
+  });
+  await page.route("**/api/chat",async route=>{sent.push({type:"chat",data:route.request().postDataJSON()});await route.fulfill({json:{answer:"Ответ выбранной модели",model:"fixture",usage:{day:"2026-12-28",allowed:true,requests:1,limit:10,remaining:9}}});});
+  await page.route("**/api/research",async route=>{sent.push({type:"research",data:route.request().postDataJSON()});await route.fulfill({json:{text:"Публичный результат",source:"GitHub",usage:{day:"2026-12-28",allowed:true,requests:1,limit:10,remaining:9}}});});
+  await load(page);
+  await page.locator("#model").click();await page.getByRole("button",{name:/OpenAI fixture/}).click();
+  await click(page,"Milo Intelligence");await page.getByLabel("Авто · локальный ответ или выбранная модель").check();
+  await click(page,"Закрыть");
+  await ask(page,"/calc (12 + 8) * 3");await expect(reply(page)).toContainText("60");expect(sent).toHaveLength(0);
+  await ask(page,"Объясни явление квантовой запутанности");await expect(reply(page)).toContainText("Ответ выбранной модели");
+  expect(sent[0].data.provider).toBe("openai");expect(sent[0].data.context).toBe("");
+  await ask(page,"/github Mil1n/Chat-Bot");await expect(reply(page)).toContainText("выключены");expect(sent).toHaveLength(1);
+  await click(page,"Milo Intelligence");await page.getByLabel("Разрешить явно вызванные сетевые инструменты").check();await click(page,"Закрыть");
+  await ask(page,"/github Mil1n/Chat-Bot");await expect(reply(page)).toContainText("Публичный результат");
+  expect(sent[1]).toEqual({type:"research",data:{tool:"github",query:"Mil1n/Chat-Bot"}});
+  await ask(page,"Объясни независимость случайных величин");await expect(reply(page)).toContainText("Ответ выбранной модели");
+  expect(sent[2].data.history.map(x=>x.text).join(" ")).not.toContain("/github");
+  expect(sent[2].data.history.map(x=>x.text).join(" ")).not.toContain("Публичный результат");
+});
