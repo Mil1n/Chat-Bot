@@ -1,4 +1,5 @@
 import { citations, localReply, normalize, search } from "./search.js";
+import { classifyDialogue } from "./local-dialogue.js";
 import { runPlugin, runSmartPlugin } from "./plugins.js";
 import { memoryReply, splitProviderHistory, relevantMemoryText, isSensitiveMemoryText, recentProviderHistory } from "./intelligence-memory.js";
 import { analyzeDocuments, hybridDocumentFallback } from "./intelligence-documents.js";
@@ -39,6 +40,7 @@ export function correction(text, messages) {
   if (!prior?.unknown || question?.sender !== "user" || /[?？]$/.test(text)) return null;
   const explicit = text.match(/^(?:правильный )?ответ\s*[:—-]\s*(.+)$/is);
   if (explicit) return { question: question.text, answer: explicit[1] };
+  if (classifyDialogue(text, messages)) return null;
   const words = new Set(normalize(text).split(" "));
   const shared = normalize(question.text).split(" ").some((word) =>
     word.length > 4 && words.has(word));
@@ -159,7 +161,7 @@ export async function respond({ state, base, question, history = [], signal, fil
     local.fallback = providers[provider];
   }
   if (explicitSnippet) return { text: "Не удалось получить ответ от выбранной модели. Фрагмент не будет повторно отправлен автоматически. Открой его заново для повторной отправки.", source: "Проверенный фрагмент", personal: true, fallback: local.fallback, routeReason: route.reason };
-  if (!local.unknown && !local.excerpt && !local.choices && !local.personal) {
+  if (!local.dialogueIntent && !local.unknown && !local.excerpt && !local.choices && !local.personal) {
     const prefix = persona.id === "friendly" ? settings.name && `${settings.name},` : persona.intro;
     if (prefix) local.text = persona.id === "friendly" ? `${prefix} ${local.text[0].toLowerCase()}${local.text.slice(1)}` : `${prefix} ${local.text}`;
     if (persona.id === "strict") local.text = local.text.split("\n\n")[0];

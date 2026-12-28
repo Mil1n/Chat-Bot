@@ -1,3 +1,5 @@
+import { dialogueReply, clarificationFollowup } from "./local-dialogue.js";
+
 export function normalize(value) {
   return value.toLowerCase().replace(/ё/g, "е").match(/[\p{L}\d]+/gu)?.join(" ") || "";
 }
@@ -147,11 +149,9 @@ function excerpt(hit, subject) {
   };
 }
 
-const followup = /^(а )?(еще|дальше|продолжай|расскажи подробнее|подробнее|как|как именно|и что дальше|что еще|почему|объясни|поясни|давай подробнее|как это сделать|расскажи об этом|расскажи о нем|об этом|что это значит)$/;
-const hello = /^(привет|приветик|здравствуй|здравствуйте|добрый день|доброе утро|добрый вечер|hello|hi)$/;
-const bye = /^(пока|до свидания|выход|стоп|до встречи|спасибо пока)$/;
+const followup = /^(?:(?:а )?(?:еще|дальше|продолжай|расскажи подробнее|подробнее|как|как именно|и что дальше|что еще|почему|объясни|поясни|давай подробнее|можешь пояснить|объясни еще раз|не понял|не поняла|как это сделать|расскажи об этом|расскажи о нем|об этом|что это значит)|tell me more|can you explain|explain more|what do you mean|i don t get it|go on|continue|and then|why|more)$/;
 const unknown = {
-  text: "Пока не знаю ответа. Уточни вопрос или научи меня. Нажми «Научить» и напиши правильный ответ.",
+  text: "Пока не знаю точного ответа в локальной базе. Уточни вопрос, добавь материал или нажми «Научить», чтобы сохранить правильный ответ.",
   source: "Локальный поиск", confidence: "Нет совпадений", unknown: true,
 };
 
@@ -166,7 +166,6 @@ export function localReply(question, library, history = [], debate = false) {
   const opinion = argue || tokens.includes("мнение") || /как лучше|что выбрать/.test(normalized);
   const hits = search(subject, library, opinion);
   const best = hits[0];
-  const local = { source: "Диалог", confidence: "Точное совпадение" };
   if (continuation && prior.excerpt && prior.citations?.length) {
     const { fileId, index } = prior.citations[0];
     const related = hits.filter((hit) => hit.citation?.fileId === fileId);
@@ -181,16 +180,22 @@ export function localReply(question, library, history = [], debate = false) {
     };
   }
   if (!best?.exact) {
-    if (hello.test(normalized)) return { ...local, text: "Привет! Чем займёмся сегодня?" };
-    if (bye.test(normalized)) return { ...local, text: "До встречи! Диалог останется в истории." };
-    if (/^(спасибо|благодарю|спасибо большое)$/.test(normalized)) return { ...local, text: "Всегда пожалуйста!" };
+    const clarification = clarificationFollowup(question, prior);
+    if (clarification?.topic) return localReply(clarification.topic, library, [], debate);
+    if (clarification) return clarification;
+    // Do not steal a genuine follow-up from the prior known topic. For a small
+    // talk turn there is no subject and the conversation layer handles it.
+    if (!continuation) {
+      const social = dialogueReply(question, history);
+      if (social) return social;
+    }
     if (normalized === "api" || normalized === "как подключить api") {
       return { text: "Какой API тебя интересует?", choices: ["Telegram API", "API для ИИ"], source: "Уточнение" };
     }
   }
   if (!best) {
     if (opinion) return { text: "Что обсудим?", choices: ["Мнение про JavaScript", "Мнение про обучение", "Мнение про ИИ"], source: "Уточнение" };
-    return { ...unknown };
+    return /[a-z]/i.test(question) && !/[а-яё]/i.test(question) ? { ...unknown, text: "I don’t have a reliable local answer for that yet. Try specifying the topic, adding a source, or saving a correct answer using Teach." } : { ...unknown };
   }
   if (best.excerpt) {
     const files = new Map();
