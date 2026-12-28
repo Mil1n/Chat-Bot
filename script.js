@@ -37,7 +37,7 @@ async function start() {
   let fileId = null;
   let learning = null;
   const panels = createPanels({
-    state, store, change, pickChat, upload, remember, drafts, selectFile, createBranch, isBusy: () => jobs.size > 0,
+    state, store, change, pickChat, upload, remember, drafts, selectFile, createBranch, askSnippet, isBusy: () => jobs.size > 0,
     restore(next) {
       Object.assign(settings, next.settings);
       Object.assign(state, next, { settings });
@@ -151,7 +151,7 @@ async function start() {
         send, last, openCitation,
         fork: busy ? null : () => panels.branchEditor(chat, index),
         vote: () => { save(); render(false); },
-        retry: last && question ? () => send(question, { retry: true }) : null,
+        retry: last && question && (!previous.personal || previous.fileId) ? () => send(question, { retry: true }) : null,
         teach: question && !busy ? () => learn(question) : null,
       });
     });
@@ -215,7 +215,20 @@ async function start() {
     render();
   }
 
-  async function send(text, { retry = false, submitted = false, skipCorrection = false } = {}) {
+  function askSnippet(question, snippet, docId, provider) {
+    if (provider === "local") {
+      selectFile(docId);
+      input.value = question;
+      saveDraft();
+      updateInput();
+      return;
+    }
+    fileId = null;
+    learning = null;
+    send(question + "\n\nВыбранный фрагмент:\n" + snippet, { explicitSnippet: true });
+  }
+
+  async function send(text, { retry = false, submitted = false, skipCorrection = false, explicitSnippet = false } = {}) {
     const question = text.trim();
     if (!question || jobs.has(state.active)) return;
     // Retrying a file question must never send it to a model after the filter is closed.
@@ -237,7 +250,7 @@ async function start() {
     const history = retry ? chat.messages.slice(0, -2) : chat.messages.slice();
     const controller = new AbortController();
     jobs.set(chat.id, controller);
-    const outgoing = message("user", question, scope ? { provider, fileId: scope, personal: true } : { provider });
+    const outgoing = message("user", question, scope ? { provider, fileId: scope, personal: true } : { provider, ...(explicitSnippet ? {personal:true} : {}) });
     if (!retry) {
       if (submitted) input.value = "";
       saveDraft();
@@ -246,13 +259,13 @@ async function start() {
     }
     render();
     try {
-      const answer = await respond({ state, base, question, history, fileId: scope, signal: controller.signal });
+      const answer = await respond({ state, base, question, history, fileId: scope, signal: controller.signal, explicitSnippet });
       if (controller.signal.aborted) return;
       if (retry) chat.messages.splice(-2, 2, outgoing);
       const usedModel = provider !== "local" && !answer.fallback && !question.startsWith("/") && answer.source !== "Память";
       if (!usedModel) outgoing.provider = "local";
       chat.messages.push(message("bot", answer.text, {
-        ...answer, provider: outgoing.provider, providerName: usedModel ? providers[provider] : "Локально",
+        ...answer, ...(explicitSnippet ? {personal:true} : {}), provider: outgoing.provider, providerName: usedModel ? providers[provider] : "Локально",
       }));
       if (settings.speak && state.active === chat.id) {
         window.speechSynthesis?.cancel();

@@ -4,7 +4,7 @@ import { $, btn, el, icon, show, closePanel, toast } from "./ui.js";
 import { providers, personas } from "./assistant.js";
 import { plugins } from "./plugins.js";
 import { exportChat } from "./messages.js";
-import { normalize } from "./search.js";
+import { normalize, search } from "./search.js";
 import { branchLinks, branchTitle, findChats } from "./conversations.js";
 import { showDocument } from "./reader.js";
 import { versionHistory, version } from "./releases.js";
@@ -61,7 +61,7 @@ function upsert(list, value, previous) {
 const hint = (text) => el("p", "hint", text);
 const listOf = (...items) => el("div", "list", ...items);
 
-export function createPanels({ state, store, change, pickChat, upload, remember, isBusy, restore, drafts, selectFile, createBranch }) {
+export function createPanels({ state, store, change, pickChat, upload, remember, isBusy, restore, drafts, selectFile, createBranch, askSnippet }) {
   const { settings } = state;
 
   function remove(collection, item, back, name) {
@@ -103,7 +103,7 @@ export function createPanels({ state, store, change, pickChat, upload, remember,
   }
 
   function sharing() {
-    return toggle("Передавать модели профиль, заметки и найденные фрагменты базы знаний", settings.share, (v) => {
+    return toggle("Передавать модели профиль, заметки и сохранённые ответы (не файлы)", settings.share, (v) => {
       settings.share = v;
       change();
     });
@@ -149,11 +149,58 @@ export function createPanels({ state, store, change, pickChat, upload, remember,
     show("База знаний", [
       el("div", "row", btn("Научить", "Plus", () => factEditor(), "primary"), btn("Добавить файлы", "Upload", upload, "outline")),
       hint("Прикрепляй PDF, TXT или MD до 12 МБ. Если в PDF есть сканы, я распознаю их в браузере и предложу проверить текст."),
+      btn("Поиск по выбранным документам", "Search", documentSearch, "outline"),
       el("h3", "", `Мои ответы · ${state.facts.length}`),
       state.facts.length ? facts : el("small", "", "Здесь появятся ответы, которым ты меня научишь."),
       el("h3", "", `Файлы · ${state.documents.length}`),
       state.documents.length ? files : el("small", "", "Пока нет документов."),
     ]);
+  }
+
+  function documentSearch() {
+    const picked = new Set();
+    const results = listOf();
+    const query = field("Текст для локального поиска", "query", "", {focus:true, required:false, max:600});
+    const render = () => {
+      results.replaceChildren();
+      const q = query.lastChild.value.trim();
+      if (!picked.size || !q) { results.append(hint("Отметь нужные документы и введи запрос.")); return; }
+      const docs = state.documents.filter(d => picked.has(d.id));
+      const hits = search(q, {documents:docs, facts:[], knowledge:[], faq:[], opinions:[]}).slice(0, 20);
+      for (const hit of hits) {
+        const card = el("div", "item", el("div", "wide", hit.source, el("small", "", hit.answer.slice(0, 180) + (hit.answer.length > 180 ? "…" : ""))));
+        card.append(btn("Открыть", "FileText", () => {
+          const doc = state.documents.find(d => d.id === hit.citation.fileId);
+          showDocument(doc, {index:hit.citation.index, back:documentSearch, ask:selectFile});
+        }), btn("Выбрать фрагмент", "Copy", () => snippetReview(hit, documentSearch)));
+        results.append(card);
+      }
+      if (!hits.length) results.append(hint("Совпадений нет."));
+    };
+    query.oninput = render;
+    const checks = listOf(...state.documents.map(doc => toggle(doc.title, false, value => {
+      if (value) picked.add(doc.id); else picked.delete(doc.id);
+      render();
+    })));
+    show("Локальный поиск документов", [hint("Ищем только в отмеченных файлах. Поисковый запрос и фрагменты не отправляются модели."),
+      checks, query, results], library);
+    render();
+  }
+
+  function snippetReview(hit, back) {
+    const provider = settings.provider;
+    const excerpt = field("Проверь и отредактируй выбранный фрагмент", "snippet", hit.answer, {rows:6,max:1000});
+    const question = field("Вопрос к фрагменту", "question", "", {rows:2,max:2000,focus:true});
+    show("Один фрагмент", [
+      hint(provider === "local" ? "Локальный режим: внешние модели не используются." :
+        "Только после нажатия «Отправить» текст ниже будет передан выбранной модели. Удали ключи, пароли и персональные данные."),
+      form([excerpt, question], provider === "local" ? "Подготовить локальный вопрос" : "Разрешить отправку этого фрагмента", ({snippet, question}) => {
+        if (settings.provider !== provider) return toast("Модель изменилась. Открой фрагмент заново.");
+        if (/-----BEGIN [^-]*PRIVATE KEY-----|\bBearer\s+[A-Za-z0-9._~+\/=-]{8,}|(?:api[_ -]?key|password|passphrase|access[_ -]?token|secret|пароль)\s*[:=]\s*["']?\S{4,}/i.test(snippet + "\n" + question)) return toast("Похожий на секрет текст. Сначала убери его.");
+        closePanel();
+        askSnippet(question, snippet, hit.citation.fileId, provider);
+      }),
+    ], back);
   }
 
   function noteEditor(item = {}, question) {

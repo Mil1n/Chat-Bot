@@ -83,7 +83,7 @@ async function byMeaning(local, question, request, signal) {
   return { ...local, semanticUnavailable: true };
 }
 
-export async function respond({ state, base, question, history, signal, fileId, request = fetch }) {
+export async function respond({ state, base, question, history, signal, fileId, explicitSnippet = false, request = fetch }) {
   const { facts, documents } = state;
   if (fileId) {
     const file = documents.find((doc) => doc.id === fileId);
@@ -92,6 +92,7 @@ export async function respond({ state, base, question, history, signal, fileId, 
     return localReply(question, library, history);
   }
   const settings = { ...state.settings };
+  if (explicitSnippet) { settings.share = false; settings.semantic = false; }
   const immediate = runPlugin(question, settings.disabled) || recall(question, state);
   if (immediate) return immediate;
   const persona = character(state);
@@ -102,15 +103,17 @@ export async function respond({ state, base, question, history, signal, fileId, 
     local = await byMeaning(local, question, request, signal);
   }
   if (provider !== "local") {
-    const sources = !settings.share ? [] : local.semantic ?
-      [{ source: local.source, answer: local.text }] : search(local.subject || question, library).slice(0, 3);
+    // Uploaded document fragments are never attached automatically. A user can still
+    // explicitly submit a reviewed excerpt from the library as their own message.
+    const sources = !settings.share ? [] : local.semantic && !local.personal && !local.citations?.length ?
+      [{ source: local.source, answer: local.text }] : search(local.subject || question, { ...library, documents: [] }).slice(0, 3);
     const context = settings.share ? [profile(state).slice(0, 1200), ...sources.map((s) => `${s.source.slice(0, 120)}\n${s.answer.slice(0, 950)}`)].join("\n") : "";
     try {
       const response = await request("api/chat", {
         method: "POST", headers: { "Content-Type": "application/json" }, signal,
         body: JSON.stringify({
           provider, message: question, debate: settings.debate, persona: persona.instruction, context,
-          history: history.filter((m) => m.provider === provider && (settings.share || !m.personal))
+          history: explicitSnippet ? [] : history.filter((m) => m.provider === provider && !m.personal)
             .slice(-12).map(({ sender, text }) => ({ sender, text: text.slice(0, 3000) })),
         }),
       });
